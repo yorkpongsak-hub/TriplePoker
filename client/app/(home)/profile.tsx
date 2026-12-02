@@ -32,7 +32,7 @@ import LeagueAwardsPanel from '../../src/components/profile/LeagueAwardsPanel'
 import MyBadgesPanel from '../../src/components/profile/MyBadgesPanel'
 import { BADGES } from '../../assets/badges/BADGE_MANIFEST'
 import AvatarFrame from '../../src/components/game/AvatarFrame'
-import { RELEASE_SCOPE } from '../../src/config/releaseScope'
+import { RELEASE_SCOPE, OFFLINE_V1 } from '../../src/config/releaseScope'
 import { MonetizedBannerSlot } from '../../src/components/ads/MonetizedBannerSlot'
 
 const SERVER_URL = process.env.EXPO_PUBLIC_SERVER_URL || 'http://localhost:3001'
@@ -339,7 +339,8 @@ export default function ProfileScreen() {
   }
 
   const handlePlay = () => {
-    router.push('/(home)/classic-lobby')
+    // มติลุงเยาะ 2026-12-02 — v1.0 ออฟไลน์ล้วน ไม่มี path ไหนควรเข้า classic-lobby ได้เลย
+    router.push(OFFLINE_V1 ? '/launch' : '/(home)/classic-lobby')
   }
 
   const handleTierDSolo = () => {

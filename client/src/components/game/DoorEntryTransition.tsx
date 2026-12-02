@@ -124,7 +124,7 @@ export default function DoorEntryTransition({ onFinish, onHowToPlay, level }: { 
     {!started ? <>
       <View style={styles.playerCard}>
         <EntryIcon glyph="profile" style={styles.profileIcon}/>
-        <Pressable accessibilityRole="button" accessibilityLabel="Change profile picture" style={styles.avatarAction} onPress={() => router.push({ pathname: '/(home)/profile', params: { editAvatar: '1' } })}>
+        <Pressable accessibilityRole="button" accessibilityLabel="Change profile picture" disabled={!user?.id} style={styles.avatarAction} onPress={() => user?.id && router.push({ pathname: '/(home)/profile', params: { editAvatar: '1' } })}>
           <View style={styles.honorAvatar}>{equippedBadge ? <Image source={equippedBadge} resizeMode="contain" style={styles.equippedBadge}/> : null}<AvatarFrame size={56} active={false}>{avatar}</AvatarFrame></View>
         </Pressable>
         <View style={styles.playerIdentity}><Text numberOfLines={1} style={styles.playerName}>{profile?.display_name ?? 'PLAYER'}</Text><Text numberOfLines={1} style={styles.honorLabel}>{profile?.equipped_badge_key ? profile.equipped_badge_key.replaceAll('_',' ').toUpperCase() : 'HONOR FRAME'}</Text></View>
@@ -136,8 +136,8 @@ export default function DoorEntryTransition({ onFinish, onHowToPlay, level }: { 
         <StatRow label={t('entry.bestMatchScore', {}, locale)} value={String(tierDSolo?.bestMatchScore ?? 0)}/>
       </View>
       <View style={styles.entryIconColumn}>
-        <EntryNavButton label={t('entry.profile', {}, locale)} glyph="profile" onPress={() => router.push('/(home)/profile')}/>
-        <EntryNavButton label={t('entry.mainLobby', {}, locale)} glyph="cards" onPress={() => router.push('/(home)/classic-lobby')}/>
+        <EntryNavButton disabled={!user?.id} label={t('entry.profile', {}, locale)} glyph="profile" onPress={() => router.push('/(home)/profile')}/>
+        <EntryNavButton disabled={!user?.id} label={t('entry.mainLobby', {}, locale)} glyph="cards" onPress={() => router.push('/(home)/classic-lobby')}/>
         <EntryNavButton
           disabled={!user?.id}
           label={t('entry.showcase', {}, locale)}

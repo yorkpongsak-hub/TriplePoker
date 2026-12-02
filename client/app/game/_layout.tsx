@@ -1,6 +1,6 @@
 // app/game/_layout.tsx
 // Auth Guard สำหรับทุกหน้าใน group game
-// Tier D Solo ("/game/tier-d", "/game/tier-d/entry", "/game/tier-d/ad") เป็นออฟไลน์ล้วนแล้ว —
+// Tier D Solo ("/game/tier-d", "/game/tier-d/entry") เป็นออฟไลน์ล้วนแล้ว —
 // ไม่ต้องมี session/display_name เลย รอแค่ playerStore (local) hydrate เสร็จก็เข้าได้ทันที
 // โต๊ะอื่น (Initiate/Adept/ฯลฯ) ยังออนไลน์อยู่ ต้องมี session + display_name เหมือนเดิม (กันเข้าตรงผ่าน URL)
 import { Stack, Redirect, usePathname } from 'expo-router'
@@ -16,7 +16,7 @@ const STANDARD_TABLE_PATHS = new Set([
   '/game/mastermind', '/game/monarch', '/game/grandmaster',
 ])
 
-const TIER_D_LOCAL_PATHS = new Set(['/game/tier-d', '/game/tier-d/entry', '/game/tier-d/ad'])
+const TIER_D_LOCAL_PATHS = new Set(['/game/tier-d', '/game/tier-d/entry'])
 
 export default function GameLayout() {
   const { isInitialized, session, profile } = useAuthStore()

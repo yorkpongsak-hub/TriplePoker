@@ -13,6 +13,7 @@ import { useAuthStore } from '../../store/authStore'
 import AsyncStorage from '@react-native-async-storage/async-storage'
 import { audio, AudioCategory } from '../../audio'
 import { AudioSettings, DEFAULT_AUDIO_SETTINGS } from '../../audio/audioSettings'
+import { OFFLINE_V1 } from '../../config/releaseScope'
 
 const C = {
   bg:      '#0F2418',
@@ -110,6 +111,27 @@ export default function SettingsModal({ visible, onClose }: Props) {
             <VolumeControl label="Sound Effects" value={audioSettings.categories[AudioCategory.GAMEPLAY]} onChange={value => audio.setSfxVolume(value)} />
           </View>
 
+          {/* รอผูก IAP จริงในงานถัดไป — ตอนนี้แค่ placeholder ปิดการใช้งานไว้ก่อน */}
+          <View style={styles.audioSection}>
+            <Text style={styles.sectionTitle}>Purchases</Text>
+            <View style={[styles.row, styles.disabledRow]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowLabel}>Remove Ads</Text>
+                <Text style={styles.rowSub}>Coming soon</Text>
+              </View>
+            </View>
+            <View style={[styles.row, styles.disabledRow]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.rowLabel}>Restore Purchase</Text>
+                <Text style={styles.rowSub}>Coming soon</Text>
+              </View>
+            </View>
+          </View>
+
+          {/* v1.0 ออฟไลน์ล้วนไม่มี login/VIP ให้ปลดสกินได้เลย — ซ่อนหมดทั้งหัวข้อ กันข้อความ
+              "rewards for VIP members" งงเปล่าๆ (โค้ด/network call เดิมของ useTableSkins()
+              ปลอดภัยอยู่แล้วเพราะ gate ด้วย token/isVip เอง — ซ่อนแค่ UI เพื่อความชัดเจน) */}
+          {!OFFLINE_V1 && (
           <View style={styles.skinSection}>
             <Text style={styles.sectionTitle}>Table Skin</Text>
             <Text style={styles.sectionSub}>
@@ -141,6 +163,7 @@ export default function SettingsModal({ visible, onClose }: Props) {
             </View>
             {skinError && <Text style={styles.skinError}>{skinError}</Text>}
           </View>
+          )}
 
           <TouchableOpacity style={styles.closeBtn} onPress={onClose}>
             <Text style={styles.closeBtnText}>Close</Text>
@@ -230,6 +253,7 @@ const styles = StyleSheet.create({
   },
   rowLabel: { color: C.text, fontSize: 14, fontWeight: '800' },
   rowSub: { color: C.textSec, fontSize: 11, marginTop: 2 },
+  disabledRow: { opacity: 0.45 },
   audioSection: { marginTop: 18, gap: 9 },
   volumeRow: { backgroundColor: C.card, borderWidth: 1, borderColor: C.border, borderRadius: 12, padding: 14 },
   volumeHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 9 },

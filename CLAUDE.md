@@ -177,11 +177,11 @@
 - **Cleanup:** ลบ debug logging ที่ค้างมาจากการไล่บั๊กเก่า — `[ANIM-DEBUG]` ใน `highNoble/index.tsx`+`mastermind/index.tsx` (92 บรรทัดรวม) และ `[DEBUG_SOCKETMAP]`/`[DEBUG_AFK_TRIGGER]` ใน `gameSocket.ts` (ยิงทุก connect/disconnect บน production จริงโดยไม่มี `__DEV__` กันเลย) · ลบไฟล์ backup timestamp เก่า (`.backup_2026081*`) และ asset กำพร้าที่ไม่มีโค้ดอ้างอิงอีก 4 ไฟล์
 - **QA รวมยืนยันซ้ำหลายรอบตลอด session:** full suite **87/87 suites, 790/790 tests ผ่าน** + `hnGracePeriod.test.ts` 15/15 แยก, `tsc --noEmit` ผ่าน 0 error ทั้ง client/server, ไม่มี secret หลุดใหม่, working tree สะอาด 100%
 
-### 📍 สถานะ 2026-11-20 (ล่าสุด — ถ้าขัดกับหัวข้อเก่าด้านบน ให้ยึดหัวข้อนี้)
+### 📍 สถานะ 2026-11-20 (⚠️ ส่วน "Scope Android 1.0" ด้านล่างถูกแทนที่แล้วโดยมติ 2026-12-02 — ดู "สถานะ 2026-12-02" ท้ายไฟล์ก่อนเสมอ ส่วนอื่นของหัวข้อนี้ยังใช้ได้ปกติ)
 
 > บันทึกรายละเอียดรายวันตั้งแต่ ก.ย. 2026 อยู่ที่ `docs/RELAUNCH_2026-09-05.md` (เอกสารหลักแทน CLAUDE.md สำหรับ log ยาวๆ) · ผล QA รวม: `docs/QA_FULL_PROJECT_REPORT.md`
 
-**Scope Android 1.0 (มติลุงเยาะ 2026-09-29):** เฉพาะ **Tier D (Rise) / Initiate / Adept / Mastermind / High Noble** เท่านั้น
+**Scope Android 1.0 (มติลุงเยาะ 2026-09-29 — ⚠️ ล้าสมัยแล้ว ดู "สถานะ 2026-12-02" ท้ายไฟล์):** เฉพาะ **Tier D (Rise) / Initiate / Adept / Mastermind / High Noble** เท่านั้น
 - **ปิดแบบ fail-closed ใน 1.0 (เก็บ source/data ไว้):** Arena / Grandmaster / Sovereign (S+) / Last Boss, **Monarch encounter** (`MONARCH_ENABLED` ต้องเป็น `true` ตรงตัวถึงจะเปิด), VIP Plus 5P, VIP Private Crew sockets
 - ห้ามแก้/debug/benchmark/รันเทสหนักของ Arena/Sovereign ก่อน launch จนกว่าลุงจะเปิด scope ใหม่
 - **Launch schedule guard:** ฟีเจอร์ใหม่หรือขยาย scope ก่อน launch ต้องเตือนผลกระทบต่อตารางเวลาเป็นภาษาไทยก่อนลงมือเสมอ (เวลาที่เลื่อนมาไม่ใช่ใบอนุญาตเพิ่มฟีเจอร์)
@@ -207,6 +207,19 @@
 8. **Discard Phase (ยกเลิกแล้ว — เก็บกวาดหลัง device QA):** Tier A/A+ ไม่มีขั้น Discard ตั้งแต่ 2026-09-27 — `arrangement_2` หลัง Auction คือ layout สุดท้าย ไพ่ประมูลอยู่ G2 · `startDiscardPhase()` (gameLoop.ts) / `startHNDiscardPhase()` (highNobleMultiEngine.ts) เหลือเป็น compatibility bridge ที่ผ่านไปทันที, `submitDiscard()` ตอบ `discard_not_supported` เสมอ · **ปิดแล้ว 2026-11-20 (PR #14):** `progressiveMechanics.discardPhase` = `false` ให้ mastermind/highNoble (server `gameConfig.ts`) และ pro/boss (client `gameConstants.ts`) — ไม่มีโค้ด runtime อ่านค่านี้ พฤติกรรมเกมไม่เปลี่ยน · `lastBoss` ไม่แตะ (frozen) · **ปิดแล้ว 2026-11-20 (PR #16, มติลุง 🅰️ ฝั่ง server):** ลบ `client/src/hooks/useGameState.ts`, `server/src/config/gameConfig.patch.ts`, `gameConfig.discardTimer`, `bestThreeFromHand()` · resume snapshot ที่ค้างใน phase `discard` ไม่ส่ง `discard_phase_start` แบบเก่าแล้ว เปลี่ยนเป็นเรียก `resolveDiscardTimeout()` ให้ bridge เดินต่อเอง (เทสจริงผ่าน reconnect ใน Mastermind/High Noble device QA §5) · **ตั้งใจเก็บไว้:** `submitDiscard()`/`hn_discard_submit` (compat client เก่า) และ listener `discard_phase_result` ฝั่ง client (**server ยังส่งจริง ห้ามลบ**) · **ปิดแล้ว 2026-11-20 (PR #18) — ฝั่ง client:** ลบ UI Discard ทั้งหมดใน `mastermind/index.tsx` / `highNoble/index.tsx` (state/timer/`confirmBlinkAnim`, listener `discard_phase_start`/`discard_phase_start_highnoble`, emit `discard_submit`/`hn_discard_submit`, overlay 2 แบบ, style เฉพาะ Discard) + branch reconnect ของ High Noble ที่เปิด modal Discard ซึ่ง submit ไม่ได้ + type ใน `socket.types.ts` · **เก็บไว้:** listener `discard_phase_result` (server ยังส่ง), style `discardTitle`/`discardSub` (Blind Auction ใช้ร่วม), ชื่อ phase `'discard'` · ตรวจแล้ว: tsc client/server, Babel transform ทั้ง 2 ไฟล์, related suites 65/65 + hnGracePeriod 15/15 · **ยังไม่ได้เทสบนเครื่องจริง** → ครอบด้วย Mastermind/High Noble device QA (ช่วง Auction → arrangement_2 → หงาย G2 + reconnect §5) — ถ้าโต๊ะค้างหลัง Auction/จัดไพ่รอบ 2 ให้สงสัย PR #18 ก่อน · Discard ไม่มีงานค้างแล้ว · ⚠️ บทเรียน: Windows checkout (`core.autocrlf=true`) แปลง `.sql` เป็น CRLF — เทสที่อ่านไฟล์แล้วใช้ regex `\n` ต้องตัด `\r` ก่อน (แก้ `authority.test.ts` แล้ว)
 
 **หลัง 1.0 (roadmap ก่อนตรุษจีน 2027):** พ.ย. = stabilization + telemetry · ธ.ค. = ภาษาจีนตัวย่อครบทุกหน้า (ห้าม fallback อังกฤษเงียบๆ) · ม.ค. 2027 = native review + QA + staged rollout · Arena/Sovereign/Monarch กลับมาได้ทีละตัว แต่ต้องผ่าน CPU budget (Arena 10–50% / Last Boss 30–70% ต่อ match 1–5, server-authoritative) + `test:arena-heavy` จนจบก่อนเปิด · อีก 7 ภาษาที่อนุมัติไว้ยังไม่ได้เริ่ม · ยังไม่มี lint config
+
+---
+
+### 📍 สถานะ 2026-12-02 (ล่าสุดสุด — ถ้าขัดกับหัวข้อเก่าด้านบนทั้งหมด (รวม "สถานะ 2026-11-20") ให้ยึดหัวข้อนี้)
+
+**เหตุผล:** Supabase org ("The Sage Unicorn") ถูก pause เพราะ invoice ค้างจ่าย (ตั้งแต่ 2026-11-20) และ Railway (server/socket.io) ถูกยกเลิกแล้ว — ไม่มี backend ให้พึ่งได้เลยตอนนี้ ไม่ใช่แค่ "เผื่อเน็ตหลุด"
+
+**Scope Android 1.0 ใหม่ (มติลุงเยาะ 2026-12-02 — แทนที่ "Scope Android 1.0 (มติลุงเยาะ 2026-09-29)" ด้านบนทั้งบล็อกทันที):**
+- **v1.0 = ออฟไลน์ล้วน เฉพาะ Tier D (Rise) Solo เท่านั้น** (+ Stack puzzle mode จะเพิ่มทีหลังเป็นงานแยก) — เล่นได้จบไม่ต้องมีเน็ตเลยสักจุด
+- **ไม่มี login ใน v1.0** — token/progress ของผู้เล่นเก็บในเครื่อง (AsyncStorage) เท่านั้น หน้า `(auth)/login` และทุกหน้าใน `(home)` (profile/shop/classic-lobby ฯลฯ) ที่ยังต้องมี session จะเข้าไม่ถึงในเกม v1.0 (ไม่ได้ลบโค้ด แค่ไม่มีปุ่มพาไปแล้ว)
+- **Initiate / Adept / Mastermind / High Noble (online multiplayer):** โค้ดเดิมยังอยู่ครบ **ไม่แตะ** แค่ปิดทางเข้าไว้ก่อนใน v1.0 นี้ — จะเปิดทีหลังเป็น **paid multiplayer** คนละรอบ ไม่ใช่ส่วนหนึ่งของ v1.0 แล้ว (ขัดกับมติ 2026-09-29/สถานะ 2026-11-20 ที่เคยนับ 4 Tier นี้เข้า scope 1.0 — ยกเลิกแล้ว)
+- **สวิตช์เดียวคุมทั้งหมด:** `OFFLINE_V1` ใน `client/src/config/releaseScope.ts` (ปัจจุบัน `true`) — เปิด multiplayer กลับคืนแค่เปลี่ยนเป็น `false`
+- Arena/Grandmaster/Sovereign/Monarch/VIP Plus/VIP Crew ยังปิดแบบ fail-closed เหมือนเดิมตามมติ 2026-09-29 (ส่วนนี้ไม่เปลี่ยน) — เอกสาร/checklist Device QA ของ Adept/Mastermind/High Noble ใน "สถานะ 2026-11-20" ด้านบนยังใช้ได้ตอนเปิด multiplayer รอบหน้า ไม่ได้ถูกยกเลิก แค่ยังไม่ใช่งานของรอบ v1.0 นี้
 
 ---
 

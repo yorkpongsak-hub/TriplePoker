@@ -9,6 +9,7 @@ import type { Session, User } from '@supabase/supabase-js'
 import { supabase, onAuthStateChange } from '../services/supabaseService'
 import { useUserStore } from './userStore'
 import { saveCountry } from '../country/api'
+import { OFFLINE_V1 } from '../config/releaseScope'
 
 interface UserProfile {
   profile_image_url?: string | null; // รูปโปรไฟล์จริง (VIP) — แยกจาก avatar_url (emoji)
@@ -68,6 +69,14 @@ export const useAuthStore = create<AuthState>((set, get) => ({
 
   // เรียกตอน app boot ครั้งเดียวใน root _layout.tsx
   initAuth: async () => {
+    // มติลุงเยาะ 2026-12-02 — v1.0 ออฟไลน์ล้วน (ไม่มี login เลย) ห้ามแตะ network ตอน boot
+    // เด็ดขาด เพราะ Supabase org ถูก pause ได้ทุกเมื่อ — ข้าม getSession/refreshSession/
+    // onAuthStateChange ทั้งหมด splash จะไม่รอ network เลยสักจุด (โค้ด auth เดิมยังอยู่ครบ
+    // รอเปิด multiplayer ทีหลังแค่เปลี่ยน OFFLINE_V1 เป็น false)
+    if (OFFLINE_V1) {
+      set({ isLoading: false, isInitialized: true })
+      return
+    }
     try {
       const { data } = await supabase.auth.getSession()
       let bootSession = data.session

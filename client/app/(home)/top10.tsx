@@ -14,6 +14,7 @@ import { useAuthStore } from '../../src/store/authStore'
 import { CountryBadge } from '../../src/country/CountryBadge'
 import { AvatarDisplay, PRESET_AVATARS, AvatarConfig } from '../../src/components/profile/AvatarPicker'
 import { MonetizedBannerSlot } from '../../src/components/ads/MonetizedBannerSlot'
+import { OFFLINE_V1 } from '../../src/config/releaseScope'
 
 const SERVER_URL = process.env.EXPO_PUBLIC_SERVER_URL || 'http://localhost:3001'
 
@@ -207,7 +208,7 @@ export default function Top10Screen() {
         {/* ═══════════════ HEADER ═══════════════ */}
         <View style={s.headerRow}>
           <TouchableOpacity
-            onPress={() => router.replace('/(home)/classic-lobby')}
+            onPress={() => router.replace(OFFLINE_V1 ? '/launch' : '/(home)/classic-lobby')}
             style={s.backBtn} hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}>
             <Text style={s.backTxt}>‹ Back</Text>
           </TouchableOpacity>
