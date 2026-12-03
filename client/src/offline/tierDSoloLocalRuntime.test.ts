@@ -139,6 +139,53 @@ describe('finishMatch / completeLevel — win/loss contract', () => {
   })
 })
 
+describe('interstitialDue (Chunk 6) — ตาราง threshold เดียวกับ Stack, ยิงได้เฉพาะตอนชนะ', () => {
+  test('ชนะที่ level ไม่ตรง threshold (เช่น level 1-29) ต้อง interstitialDue=false เสมอ', async () => {
+    let win: { outcome: any } | undefined
+    for (let seed = 1; seed < 200 && !win; seed++) {
+      const { runtime, engine } = await freshRuntimeAtLevel(1)
+      const outcome = playOutLevel(runtime, engine, mulberry32(seed))
+      if (outcome.kind === 'level_complete' && outcome.playerWon) win = { outcome }
+    }
+    expect(win).toBeDefined()
+    expect(win!.outcome.interstitialDue).toBe(false)
+  })
+
+  test('ชนะที่ level ตรง threshold (30) และยังไม่เคยโชว์มาก่อน ต้อง interstitialDue=true', async () => {
+    let win: { outcome: any } | undefined
+    for (let seed = 1; seed < 200 && !win; seed++) {
+      const { runtime, engine } = await freshRuntimeAtLevel(30)
+      const outcome = playOutLevel(runtime, engine, mulberry32(seed))
+      if (outcome.kind === 'level_complete' && outcome.playerWon) win = { outcome }
+    }
+    expect(win).toBeDefined()
+    expect(win!.outcome.interstitialDue).toBe(true)
+  })
+
+  test('ชนะที่ level ตรง threshold แต่โชว์ interstitial ไปแล้วไม่ถึง 5 นาที ต้อง interstitialDue=false (กัน double-fire)', async () => {
+    let result: { outcome: any } | undefined
+    for (let seed = 1; seed < 200 && !result; seed++) {
+      const { store, runtime, engine } = await freshRuntimeAtLevel(30)
+      store.getState().markInterstitialShown() // จำลองว่าเพิ่งโชว์ไปหมาดๆก่อนเริ่มเล่น
+      const outcome = playOutLevel(runtime, engine, mulberry32(seed))
+      if (outcome.kind === 'level_complete' && outcome.playerWon) result = { outcome }
+    }
+    expect(result).toBeDefined()
+    expect(result!.outcome.interstitialDue).toBe(false)
+  })
+
+  test('แพ้ (ไม่ว่า level ไหน) ต้อง interstitialDue=false เสมอ', async () => {
+    let loss: { outcome: any } | undefined
+    for (let seed = 1; seed < 200 && !loss; seed++) {
+      const { runtime, engine } = await freshRuntimeAtLevel(75)
+      const outcome = playOutLevel(runtime, engine, mulberry32(seed))
+      if (outcome.kind === 'level_complete' && !outcome.playerWon) loss = { outcome }
+    }
+    expect(loss).toBeDefined()
+    expect(loss!.outcome.interstitialDue).toBe(false)
+  })
+})
+
 describe('Milestone token grant', () => {
   test('ชนะ level 250 แจก token 10,000 ครั้งเดียว', async () => {
     let result: { store: any; outcome: any } | undefined
@@ -163,6 +210,48 @@ describe('Milestone token grant', () => {
     expect(result).toBeDefined()
     expect(result!.outcome.milestoneTokensGranted).toBe(0)
     expect(result!.store.getState().profile!.tokens).toBe(0)
+  })
+})
+
+describe('prefetchTierDSoloLevel / startTierDSoloLevel cache (Chunk 3)', () => {
+  test('prefetch ด้วย seed คงที่ แล้ว startTierDSoloLevel() (ไม่ส่ง random) ต้องได้ไพ่ตรงกับ session ที่คำนวณสดด้วย seed เดียวกัน — พิสูจน์ว่าใช้ของจาก cache จริง ไม่คำนวณสดซ้ำ', async () => {
+    const { runtime: runtimeA } = await freshRuntimeAtLevel(5)
+    runtimeA.prefetchTierDSoloLevel(mulberry32(123))
+    const cached = runtimeA.startTierDSoloLevel()
+
+    const { runtime: runtimeB } = await freshRuntimeAtLevel(5)
+    const fresh = runtimeB.startTierDSoloLevel(mulberry32(123))
+
+    expect(cached.state.dealtHands).toEqual(fresh.state.dealtHands)
+    expect(cached.state.communityPiles).toEqual(fresh.state.communityPiles)
+  })
+
+  test('cache เป็น one-shot ใช้แล้วหาย — เรียก startTierDSoloLevel() ครั้งที่สองต้องคำนวณสดใหม่ ไม่ใช่ของเดิมที่ prefetch ไว้', async () => {
+    const { runtime } = await freshRuntimeAtLevel(5)
+    runtime.prefetchTierDSoloLevel(mulberry32(123))
+    const first = runtime.startTierDSoloLevel()
+    const second = runtime.startTierDSoloLevel()
+    expect(second.state.dealtHands).not.toEqual(first.state.dealtHands)
+  })
+
+  test('prefetch ของ level ที่ไม่ตรงกับ level ปัจจุบันใน store (เช่น level เปลี่ยนไปแล้วหลัง prefetch) ต้องไม่ถูกใช้ — คำนวณสดของ level จริงแทน', async () => {
+    const { store, runtime } = await freshRuntimeAtLevel(5)
+    runtime.prefetchTierDSoloLevel(mulberry32(123)) // prefetch ไว้สำหรับ level 5
+    store.setState((s: any) => ({ profile: { ...s.profile, tierDSolo: { ...s.profile.tierDSolo, level: 6 } } }))
+    const session = runtime.startTierDSoloLevel(mulberry32(999))
+    expect(session.state.level).toBe(6)
+  })
+
+  test('clearTierDSoloPrefetch() ล้าง cache ทิ้ง — startTierDSoloLevel() หลังเคลียร์ต้องไม่ใช้ของที่ prefetch ไว้อีก', async () => {
+    const { runtime } = await freshRuntimeAtLevel(5)
+    runtime.prefetchTierDSoloLevel(mulberry32(123))
+    runtime.clearTierDSoloPrefetch()
+    const afterClear = runtime.startTierDSoloLevel()
+
+    const { runtime: runtimeB } = await freshRuntimeAtLevel(5)
+    const seededReference = runtimeB.startTierDSoloLevel(mulberry32(123))
+
+    expect(afterClear.state.dealtHands).not.toEqual(seededReference.state.dealtHands)
   })
 })
 

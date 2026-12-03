@@ -436,11 +436,16 @@ export function openChallengeMatchPassed(level: TierDLevelState, humanId: string
 
 export type TierDProgress = { level: number; currentWinStreak: number; bestWinStreak: number }
 
+/** Bronze คือลีกสอนเล่น (level < 51) — ชนะแล้วไม่ได้ streak credit ทั้ง tierDSolo.currentWinStreak
+ * (ด้านล่าง) และ soloProgress.streak ที่ใช้ร่วมกับ Stack (clearSoloLevel ใน playerStore.ts) —
+ * export เป็น constant เดียวให้ทั้งสองที่ import ใช้ กันค่าตัวเลขเพี้ยนไปคนละทางถ้ามีการปรับทีหลัง */
+export const TIER_D_BRONZE_MAX_LEVEL = 51
+
 /** Pure, item-agnostic progression. A win advances exactly one level; a loss never does. */
 export function applyTierDLevelOutcome(progress: TierDProgress, won: boolean): TierDProgress {
   if (!Number.isInteger(progress.level) || progress.level < 1) throw new Error('Tier D level must be a positive integer')
   // Bronze is the guided teaching league: its visible AI cards must not earn streak credit.
-  if (progress.level < 51) return { level: won ? progress.level + 1 : progress.level, currentWinStreak: 0, bestWinStreak: progress.bestWinStreak }
+  if (progress.level < TIER_D_BRONZE_MAX_LEVEL) return { level: won ? progress.level + 1 : progress.level, currentWinStreak: 0, bestWinStreak: progress.bestWinStreak }
   if (won) {
     const currentWinStreak = progress.currentWinStreak + 1
     return { level: progress.level + 1, currentWinStreak, bestWinStreak: Math.max(progress.bestWinStreak, currentWinStreak) }

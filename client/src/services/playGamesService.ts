@@ -6,6 +6,9 @@ import { PlayGames } from 'expo-play-games'
 
 const FASTEST_TIME_LEADERBOARD_ID = process.env.EXPO_PUBLIC_PLAY_GAMES_FASTEST_TIME_LEADERBOARD_ID ?? ''
 const LONGEST_STREAK_LEADERBOARD_ID = process.env.EXPO_PUBLIC_PLAY_GAMES_LONGEST_STREAK_LEADERBOARD_ID ?? ''
+// Chunk 8: Daily Challenge (Stack) — คนละ leaderboard จาก Rise 2 ตัวบน เพราะวัดคนละอย่าง (คะแนนสูงสุด
+// ของด่าน seed เดียวกันในวันนั้น ไม่ใช่เวลา/streak) — ตั้ง sort order "Larger is Better" ใน Play Console
+const DAILY_CHALLENGE_LEADERBOARD_ID = process.env.EXPO_PUBLIC_PLAY_GAMES_DAILY_CHALLENGE_LEADERBOARD_ID ?? ''
 
 const isSupported = Platform.OS === 'android'
 
@@ -38,6 +41,12 @@ export function submitLongestStreak(streak: number): void {
   submitScore(LONGEST_STREAK_LEADERBOARD_ID, streak)
 }
 
+// คะแนนสูงสุดของ Daily Challenge (Stack) — เรียกเฉพาะตอน local best ของวันนั้นดีขึ้นจริง (ดู
+// completeDailyChallenge ใน stackSoloLocalRuntime.ts) เหมือน pattern submitFastestTime/submitLongestStreak
+export function submitDailyChallengeScore(score: number): void {
+  submitScore(DAILY_CHALLENGE_LEADERBOARD_ID, score)
+}
+
 async function showLeaderboard(leaderboardId: string): Promise<void> {
   if (!isSupported || !leaderboardId) return
   try {
@@ -53,4 +62,8 @@ export function showFastestTimeLeaderboard(): Promise<void> {
 
 export function showLongestStreakLeaderboard(): Promise<void> {
   return showLeaderboard(LONGEST_STREAK_LEADERBOARD_ID)
+}
+
+export function showDailyChallengeLeaderboard(): Promise<void> {
+  return showLeaderboard(DAILY_CHALLENGE_LEADERBOARD_ID)
 }

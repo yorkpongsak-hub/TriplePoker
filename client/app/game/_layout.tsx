@@ -16,7 +16,9 @@ const STANDARD_TABLE_PATHS = new Set([
   '/game/mastermind', '/game/monarch', '/game/grandmaster',
 ])
 
-const TIER_D_LOCAL_PATHS = new Set(['/game/tier-d', '/game/tier-d/entry'])
+const TIER_D_LOCAL_PATHS = new Set([
+  '/game/tier-d', '/game/tier-d/entry', '/game/tier-d/mode-select', '/game/tier-d/stack', '/game/tier-d/level-map',
+])
 
 export default function GameLayout() {
   const { isInitialized, session, profile } = useAuthStore()

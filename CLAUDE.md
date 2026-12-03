@@ -215,7 +215,7 @@
 **เหตุผล:** Supabase org ("The Sage Unicorn") ถูก pause เพราะ invoice ค้างจ่าย (ตั้งแต่ 2026-11-20) และ Railway (server/socket.io) ถูกยกเลิกแล้ว — ไม่มี backend ให้พึ่งได้เลยตอนนี้ ไม่ใช่แค่ "เผื่อเน็ตหลุด"
 
 **Scope Android 1.0 ใหม่ (มติลุงเยาะ 2026-12-02 — แทนที่ "Scope Android 1.0 (มติลุงเยาะ 2026-09-29)" ด้านบนทั้งบล็อกทันที):**
-- **v1.0 = ออฟไลน์ล้วน เฉพาะ Tier D (Rise) Solo เท่านั้น** (+ Stack puzzle mode จะเพิ่มทีหลังเป็นงานแยก) — เล่นได้จบไม่ต้องมีเน็ตเลยสักจุด
+- **v1.0 = ออฟไลน์ล้วน Tier D (Rise) Solo + Stack puzzle mode** (⚠️ แก้ไข 2026-12-03 — บรรทัดนี้เคยเขียนว่า Stack จะเพิ่มทีหลังเป็นงานแยก แต่ระหว่างทำงานจริง Chunk 0-8 ทั้งชุด — mode-select, shared level counter, Daily Challenge, Level Map — ถูกต่อเข้า v1.0 entry flow ไปแล้วทั้งหมด [`entry.tsx`'s door cinematic → `mode-select`, `_layout.tsx`'s `TIER_D_LOCAL_PATHS` whitelist] ลุงเยาะยืนยันให้ ship คู่กับ Rise ใน v1.0 นี้เลย ไม่ใช่งานแยกอีกต่อไป) — เล่นได้จบไม่ต้องมีเน็ตเลยสักจุด
 - **ไม่มี login ใน v1.0** — token/progress ของผู้เล่นเก็บในเครื่อง (AsyncStorage) เท่านั้น หน้า `(auth)/login` และทุกหน้าใน `(home)` (profile/shop/classic-lobby ฯลฯ) ที่ยังต้องมี session จะเข้าไม่ถึงในเกม v1.0 (ไม่ได้ลบโค้ด แค่ไม่มีปุ่มพาไปแล้ว)
 - **Initiate / Adept / Mastermind / High Noble (online multiplayer):** โค้ดเดิมยังอยู่ครบ **ไม่แตะ** แค่ปิดทางเข้าไว้ก่อนใน v1.0 นี้ — จะเปิดทีหลังเป็น **paid multiplayer** คนละรอบ ไม่ใช่ส่วนหนึ่งของ v1.0 แล้ว (ขัดกับมติ 2026-09-29/สถานะ 2026-11-20 ที่เคยนับ 4 Tier นี้เข้า scope 1.0 — ยกเลิกแล้ว)
 - **สวิตช์เดียวคุมทั้งหมด:** `OFFLINE_V1` ใน `client/src/config/releaseScope.ts` (ปัจจุบัน `true`) — เปิด multiplayer กลับคืนแค่เปลี่ยนเป็น `false`

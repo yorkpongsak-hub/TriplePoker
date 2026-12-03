@@ -4,14 +4,15 @@
 // ไม่มี Duel sub-mode / mini-tournament / leaderboard / royal-flush broadcast - เก็บไว้ทำทีหลัง
 // ตามมติที่ตัดสินใจไว้ก่อนเริ่มงานนี้
 
-import React, { useState } from 'react'
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import React, { useEffect, useState } from 'react'
+import { InteractionManager, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
 import Card, { type Suit as UiSuit, type Value as UiValue } from '../../../src/components/game/Card'
 import {
   TIER_D_SOLO_HUMAN_ID,
   startTierDSoloLevel,
+  prefetchTierDSoloLevel,
   submitArrangement,
   revealCurrentGame,
   commitCurrentGame,
@@ -22,7 +23,9 @@ import {
 } from '../../../src/offline/tierDSoloLocalRuntime'
 import { defaultTierDArrangement, type TierDArrangement, type TierDGameNumber, type TierDGameResolution } from '../../../src/offline/engine/tierDSolo'
 import type { Card as EngineCard, Suit as EngineSuit, Rank as EngineRank } from '../../../src/offline/engine/deck'
-import type { TierDItemKey } from '../../../src/offline/playerStore'
+import { usePlayerStore, type TierDItemKey } from '../../../src/offline/playerStore'
+import { adProvider } from '../../../src/ads/adProvider'
+import SoloLevelRewardSummary from '../../../src/components/game/SoloLevelRewardSummary'
 
 // --- Theme (WebsiteTheme_Spec_v1_0) ---
 const BG = '#0F2418'
@@ -91,7 +94,24 @@ export default function TierDSolo() {
 
   const legal = isTierDArrangementLegal(session, arrangement)
 
-  const handleExit = () => router.replace('/launch')
+  // พอเข้าหน้าผลเลเวล ยิง prefetch รอบถัดไปไว้เบื้องหลัง (level ใน store ถูกอัปเดตแล้วตั้งแต่
+  // finishMatch เรียบร้อย) กันกดปุ่มเล่นต่อแล้วหน้าจอค้างจาก AI arrangement search สดกลางทาง
+  useEffect(() => {
+    if (phase !== 'levelComplete') return
+    const handle = InteractionManager.runAfterInteractions(() => prefetchTierDSoloLevel())
+    return () => handle.cancel()
+  }, [phase])
+
+  const handleExit = () => router.replace('/game/tier-d/mode-select')
+
+  // Chunk 6: natural break ระหว่างจบ level กับไปต่อ (เล่นด่านใหม่/ออก) — เรียกครั้งเดียวต่อครั้งที่
+  // interstitialDue (threshold ไม่บ่อย) ไม่บล็อก flow ต่อแม้โฆษณาโหลดไม่ขึ้น (fail-open)
+  const showInterstitialIfDue = async () => {
+    if (levelOutcome?.kind !== 'level_complete' || !levelOutcome.interstitialDue) return
+    const result = await adProvider.showInterstitial()
+    if (result.shown) usePlayerStore.getState().markInterstitialShown()
+  }
+  const handleLevelCompleteExit = async () => { await showInterstitialIfDue(); handleExit() }
 
   const handleCardTap = (pile: TierDGameNumber, index: number) => {
     if (phase !== 'arranging') return
@@ -145,7 +165,8 @@ export default function TierDSolo() {
     setPhase('arranging')
   }
 
-  const handleNextLevel = () => {
+  const handleNextLevel = async () => {
+    await showInterstitialIfDue()
     const fresh = freshSessionState(startTierDSoloLevel())
     setSession(fresh.session)
     setArrangement(fresh.arrangement)
@@ -186,7 +207,7 @@ export default function TierDSolo() {
         )}
 
         {phase === 'levelComplete' && levelOutcome && levelOutcome.kind === 'level_complete' && (
-          <LevelCompleteView level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleExit} />
+          <LevelCompleteView level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleLevelCompleteExit} />
         )}
       </ScrollView>
     </View>
@@ -321,25 +342,28 @@ function LevelCompleteView({ level, outcome, onNextLevel, onExit }: {
         <Text style={styles.levelFailedBanner}>LEVEL NOT CLEARED - try Level {level} again.</Text>
       )}
 
-      {outcome.rewardedItems.length > 0 && (
-        <View style={styles.rewardBox}>
-          <Text style={styles.rewardTitle}>Items earned</Text>
-          {outcome.rewardedItems.map(reward => (
-            <Text key={reward.item} style={styles.rewardLine}>{reward.item.replace('_', ' ')} x{reward.quantity}</Text>
-          ))}
-        </View>
-      )}
+      <SoloLevelRewardSummary
+        rewardedItems={outcome.rewardedItems}
+        milestoneTokensGranted={outcome.milestoneTokensGranted}
+        styles={{ rewardBox: styles.rewardBox, rewardTitle: styles.rewardTitle, rewardLine: styles.rewardLine, milestoneLine: styles.milestoneLine }}
+      />
 
-      {outcome.milestoneTokensGranted > 0 && (
-        <Text style={styles.milestoneLine}>Milestone bonus: +{outcome.milestoneTokensGranted} Tokens</Text>
+      {outcome.playerWon ? (
+        <>
+          <Pressable accessibilityRole="button" accessibilityLabel={`Play Level ${level + 1}`} onPress={onNextLevel} style={styles.primaryButton}>
+            <Text style={styles.primaryButtonText}>PLAY LEVEL {level + 1}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel="Save and exit" onPress={onExit} style={styles.secondaryButton}>
+            <Text style={styles.secondaryButtonText}>SAVE & EXIT</Text>
+          </Pressable>
+        </>
+      ) : (
+        // แพ้ = กลับไปเลือกโหมดใหม่ของ level เดิมเสมอ (ไม่เล่นต่อในหน้านี้ตรงๆ แล้ว) — ให้สลับไปลอง
+        // Stack แทนได้จาก mode-select ตามมติ Chunk 3 (ดู docs/reference/stack_prototype.html)
+        <Pressable accessibilityRole="button" accessibilityLabel="Continue" onPress={onExit} style={styles.primaryButton}>
+          <Text style={styles.primaryButtonText}>CONTINUE</Text>
+        </Pressable>
       )}
-
-      <Pressable accessibilityRole="button" accessibilityLabel={outcome.playerWon ? `Play Level ${level + 1}` : `Retry Level ${level}`} onPress={onNextLevel} style={styles.primaryButton}>
-        <Text style={styles.primaryButtonText}>{outcome.playerWon ? `PLAY LEVEL ${level + 1}` : 'TRY AGAIN'}</Text>
-      </Pressable>
-      <Pressable accessibilityRole="button" accessibilityLabel="Save and exit" onPress={onExit} style={styles.secondaryButton}>
-        <Text style={styles.secondaryButtonText}>SAVE & EXIT</Text>
-      </Pressable>
     </View>
   )
 }

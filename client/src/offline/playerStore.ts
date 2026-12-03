@@ -14,8 +14,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage'
 import { create } from 'zustand'
 import { persist, type PersistStorage, type StorageValue } from 'zustand/middleware'
 import { getTierFromToken, type TierKey } from '../config/tierConfig'
+import { createPlayerSalt } from './puzzle'
+import { TIER_D_BRONZE_MAX_LEVEL } from './engine/tierDSolo'
 
-export const CURRENT_SCHEMA_VERSION = 2
+export const CURRENT_SCHEMA_VERSION = 4
 const STORAGE_KEY = 'triplepoker.player.v1'
 
 export type HydrationStatus = 'new' | 'ok' | 'error'
@@ -50,6 +52,31 @@ export type TierDSoloState = {
   milestonesClaimed: number[] // level ที่เคยแจก token milestone ไปแล้ว (เช่น 250, 500) กันแจกซ้ำ
 }
 
+// Stack ใช้ level เดียวกับ Rise ("the single shared level" เก็บที่ tierDSolo.level ตัวเดียว ดู
+// SoloProgressState) — ไฟล์นี้เก็บแค่สถิติต่อเลเวลของ Stack เอง (ดาว/คะแนน/เวลา) ไม่มี "level สูงสุด" ซ้ำ
+export type StackLevelProgress = {
+  stars: number // 1-3 (ไม่ใช้ assist = 3 ดาวได้; assist cap ไว้ที่ 2 ดาวตาม spec — ดู stackRuntime.ts's clearLevel()/undo())
+  bestScore: number
+  bestTimeMs: number | null
+}
+
+export type StackSoloState = {
+  levels: Record<number, StackLevelProgress>
+  dailyBest: Record<string, { score: number; timeMs: number }> // key = YYYY-MM-DD (Bangkok, ตรงกับ dailyDateKey() ของ puzzle engine)
+  playerSalt: string // สร้างครั้งเดียวตอน schema migrate เข้า v4 ผ่าน createPlayerSalt() ของ puzzle engine
+}
+
+export type SoloMode = 'D' | 'S' // D=Rise (Tier D Solo), S=Stack
+
+// Progress ที่ใช้ร่วมกันข้าม Rise/Stack บน level เดียวกัน (tierDSolo.level) — คนละตัวกับ
+// tierDSolo.currentWinStreak/bestWinStreak ที่เป็นสถิติเฉพาะของ Rise เอง (ส่งขึ้น GPGS leaderboard)
+export type SoloProgressState = {
+  streak: number // เคลียร์ติดกันกี่เลเวล ไม่ว่าจะสลับโหมดไหนก็ตาม — แพ้โหมดไหนก็รีเซ็ตเป็น 0
+  bestStreak: number
+  clearedBy: Record<number, SoloMode> // level -> โหมดที่ใช้เคลียร์ด่านนั้นสำเร็จครั้งแรก (เขียนครั้งเดียว ไม่ทับ)
+  milestonesClaimed: number[] // level ที่หาร 10 ลงตัวที่เคยแจก milestone ไปแล้ว (คนละชุดกับ tierDSolo.milestonesClaimed ที่เป็น token 250/500 ของ Rise เอง)
+}
+
 export type PlayerProfile = {
   schemaVersion: number
   displayName: string | null
@@ -61,6 +88,8 @@ export type PlayerProfile = {
   handsPlayed: number
   ad: AdState
   tierDSolo: TierDSoloState
+  stackSolo: StackSoloState
+  soloProgress: SoloProgressState
 }
 
 export const TIER_D_ITEM_KEYS: readonly TierDItemKey[] = ['shuffle', 'swap', 'double_pile', 'freeze', 'auto_sort', 'undo']
@@ -75,6 +104,14 @@ function createDefaultTierDSoloState(): TierDSoloState {
     bestMatchScore: 0,
     milestonesClaimed: [],
   }
+}
+
+function createDefaultStackSoloState(): StackSoloState {
+  return { levels: {}, dailyBest: {}, playerSalt: createPlayerSalt() }
+}
+
+function createDefaultSoloProgressState(): SoloProgressState {
+  return { streak: 0, bestStreak: 0, clearedBy: {}, milestonesClaimed: [] }
 }
 
 // ─── Pure helpers (เทสตรงๆ ได้โดยไม่ต้องยุ่งกับ Zustand/AsyncStorage) ──────────────────────
@@ -110,6 +147,8 @@ export function createDefaultProfile(today: string = todayLocalDateString()): Pl
     handsPlayed: 0,
     ad: { handsSinceInstall: 0, lastInterstitialAt: null },
     tierDSolo: createDefaultTierDSoloState(),
+    stackSolo: createDefaultStackSoloState(),
+    soloProgress: createDefaultSoloProgressState(),
   }
 }
 
@@ -154,6 +193,8 @@ function isValidCurrentProfile(x: unknown): x is PlayerProfile {
   if (!isPlainObject(x.streak)) return false
   if (!isPlainObject(x.ad)) return false
   if (!isPlainObject(x.tierDSolo) || typeof x.tierDSolo.level !== 'number' || !isPlainObject(x.tierDSolo.items) || !Array.isArray(x.tierDSolo.milestonesClaimed)) return false
+  if (!isPlainObject(x.stackSolo) || !isPlainObject(x.stackSolo.levels) || !isPlainObject(x.stackSolo.dailyBest) || typeof x.stackSolo.playerSalt !== 'string') return false
+  if (!isPlainObject(x.soloProgress) || typeof x.soloProgress.streak !== 'number' || typeof x.soloProgress.bestStreak !== 'number' || !isPlainObject(x.soloProgress.clearedBy) || !Array.isArray(x.soloProgress.milestonesClaimed)) return false
   return true
 }
 
@@ -185,7 +226,7 @@ function migrateV0ToV1(persisted: unknown) {
 }
 
 // v1 → v2: เพิ่ม tierDSolo เป็น field ใหม่ล้วนๆ ของเดิม (dailyPs/streak/ad ของจริงจาก v1) ต้องรักษาไว้ ไม่ใช่รีเซ็ต
-function migrateV1ToV2(persisted: unknown): PlayerProfile {
+function migrateV1ToV2(persisted: unknown): Omit<PlayerProfile, 'stackSolo' | 'soloProgress'> {
   const old = isPlainObject(persisted) ? persisted : {}
   const dailyPsOld = isPlainObject(old.dailyPs) ? old.dailyPs : undefined
   const streakOld = isPlainObject(old.streak) ? old.streak : undefined
@@ -213,11 +254,54 @@ function migrateV1ToV2(persisted: unknown): PlayerProfile {
   }
 }
 
+// v2 → v3: เพิ่ม stackSolo เป็น field ใหม่ล้วนๆ — ของเดิมทุก field จาก v2 (รวม tierDSolo) ต้องรักษาไว้
+// (รูปร่าง stackSolo ของ v3 นี้เป็น WIP แบบ run-based เดิม — v4 ด้านล่างจะทิ้งมันไปทั้งหมด)
+function migrateV2ToV3(persisted: unknown): Omit<PlayerProfile, 'stackSolo' | 'soloProgress'> & { stackSolo?: unknown } {
+  const old = isPlainObject(persisted) ? (persisted as Omit<PlayerProfile, 'stackSolo' | 'soloProgress'>) : ({} as Partial<Omit<PlayerProfile, 'stackSolo' | 'soloProgress'>>)
+  return {
+    schemaVersion: 3,
+    displayName: old.displayName ?? null,
+    avatarId: old.avatarId ?? null,
+    tokens: typeof old.tokens === 'number' ? old.tokens : 0,
+    careerPs: typeof old.careerPs === 'number' ? old.careerPs : 0,
+    dailyPs: old.dailyPs ?? { date: todayLocalDateString(), value: 0 },
+    streak: old.streak ?? { streakCount: 0, bestStreakCount: 0, lastPlayedDate: null, claimedMilestone: 0 },
+    handsPlayed: typeof old.handsPlayed === 'number' ? old.handsPlayed : 0,
+    ad: old.ad ?? { handsSinceInstall: 0, lastInterstitialAt: null },
+    tierDSolo: old.tierDSolo ?? createDefaultTierDSoloState(),
+    // v2 ไม่เคยมี field นี้มาก่อนแน่ๆ ไม่มีอะไรให้กู้ — ปล่อยเป็น undefined ให้ v4 เห็นว่าไม่มีของเดิมด้วย
+  }
+}
+
+// v3 → v4 (มติลุงเยาะ 2026-12-03): stackSolo ของ v3 เป็น WIP score-attack เดิม (bestScore/bestTimeMs/
+// runsCompleted) ที่ถูกยกเลิกไปแล้ว ไม่มีอะไรให้กู้ — ทิ้งทั้งหมด สร้างรูปร่างใหม่ per-level ว่างๆ พร้อม
+// playerSalt ใหม่ + เพิ่ม soloProgress เป็น field ใหม่ล้วนๆ (shared streak/clearedBy/milestone)
+// ของเดิมทุก field อื่นจาก v3 (รวม tierDSolo) ต้องรักษาไว้เหมือนทุกขั้นก่อนหน้า
+function migrateV3ToV4(persisted: unknown): PlayerProfile {
+  const old = isPlainObject(persisted) ? (persisted as Omit<PlayerProfile, 'stackSolo' | 'soloProgress'>) : ({} as Partial<Omit<PlayerProfile, 'stackSolo' | 'soloProgress'>>)
+  return {
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    displayName: old.displayName ?? null,
+    avatarId: old.avatarId ?? null,
+    tokens: typeof old.tokens === 'number' ? old.tokens : 0,
+    careerPs: typeof old.careerPs === 'number' ? old.careerPs : 0,
+    dailyPs: old.dailyPs ?? { date: todayLocalDateString(), value: 0 },
+    streak: old.streak ?? { streakCount: 0, bestStreakCount: 0, lastPlayedDate: null, claimedMilestone: 0 },
+    handsPlayed: typeof old.handsPlayed === 'number' ? old.handsPlayed : 0,
+    ad: old.ad ?? { handsSinceInstall: 0, lastInterstitialAt: null },
+    tierDSolo: old.tierDSolo ?? createDefaultTierDSoloState(),
+    stackSolo: createDefaultStackSoloState(),
+    soloProgress: createDefaultSoloProgressState(),
+  }
+}
+
 export function migrateProfile(persisted: unknown, fromVersion: number): PlayerProfile {
   // fromVersion > ปัจจุบัน = ดาวน์เกรดแอป ไม่ควรเกิดขึ้นจริง — ปฏิเสธแทนการเดา
   if (fromVersion > CURRENT_SCHEMA_VERSION) throw new PlayerDataCorruptError(`unsupported schema version ${fromVersion}`)
   const afterV1 = fromVersion < 1 ? migrateV0ToV1(persisted) : persisted
-  return migrateV1ToV2(afterV1)
+  const afterV2 = fromVersion < 2 ? migrateV1ToV2(afterV1) : afterV1
+  const afterV3 = fromVersion < 3 ? migrateV2ToV3(afterV2) : afterV2
+  return migrateV3ToV4(afterV3)
 }
 
 // เขียนเรียงตามลำดับ ป้องกัน snapshot เก่าเขียนทับผลใหม่ (pattern เดียวกับ launch/store.ts)
@@ -283,13 +367,28 @@ type PlayerStore = {
   recordHandPlayed: () => void
   markInterstitialShown: () => void
   addCareerPs: (amount: number) => void
-  // เขียนทับ level/currentWinStreak/bestWinStreak ตรงๆ — ไม่มี business logic ที่นี่ (ผู้เรียกต้องคำนวณ
-  // ค่าที่ถูกต้องมาเองผ่าน engine/tierDSolo.ts's applyTierDLevelOutcome() ก่อนเสมอ)
-  setTierDSoloProgress: (progress: { level: number; currentWinStreak: number; bestWinStreak: number }) => void
+  // เขียนทับ currentWinStreak/bestWinStreak ตรงๆ — ไม่มี business logic ที่นี่ (ผู้เรียกต้องคำนวณ
+  // ค่าที่ถูกต้องมาเองผ่าน engine/tierDSolo.ts's applyTierDLevelOutcome() ก่อนเสมอ) ตั้งแต่ Chunk 2 เป็น
+  // ต้นมา "level" ไม่อยู่ใน progress นี้แล้ว — clearSoloLevel/failSoloLevel เป็นเจ้าของ tierDSolo.level
+  // แต่ผู้เดียว (shared ข้าม Rise/Stack) ดู SoloProgressState
+  setTierDSoloProgress: (progress: { currentWinStreak: number; bestWinStreak: number }) => void
   grantTierDItem: (item: TierDItemKey, amount: number) => void
   spendTierDItem: (item: TierDItemKey) => boolean // false = ไม่มีของเหลือให้ใช้
   recordTierDLevelResult: (result: { won: boolean; matchTimeMs?: number; matchScore?: number }) => void
   claimTierDMilestone: (level: number, tokenReward: number) => boolean // false = เคยเคลมไปแล้ว ไม่แจกซ้ำ
+  // เรียกตอนเคลียร์ level สำเร็จ (ไม่ว่า Rise หรือ Stack) — เขียน tierDSolo.level+1 (clamp ด้วย maxLevel
+  // ถ้ามี — Rise ใช้ส่ง TIER_D_DUEL_MIN_LEVEL-1 กัน Duel mode ที่ยังไม่พอร์ต) + streak ร่วม + clearedBy +
+  // milestone ทุก 10 level (ครั้งแรกที่เคลียร์เท่านั้น ไม่ว่าโหมดไหน) ไม่ทำอะไรเลยถ้า level ที่ส่งมาไม่ใช่
+  // level ปัจจุบันจริง (กัน replay ของเก่าไปขยับ level ผิดจังหวะ)
+  clearSoloLevel: (level: number, mode: SoloMode, maxLevel?: number) => { levelAdvanced: boolean; milestoneHit: boolean }
+  failSoloLevel: () => void // รีเซ็ต soloProgress.streak เป็น 0 (ไม่แตะ bestStreak — เหมือน bestWinStreak ของ Rise ที่ไม่ลดลง)
+  // สถิติต่อ level เฉพาะของ Stack เอง (stars/bestScore/bestTimeMs) — คนละก้อนจาก soloProgress ที่ใช้ร่วมกับ Rise
+  // เอาค่าดีที่สุดสะสม (ดาวสูงสุด/คะแนนสูงสุด/เวลาต่ำสุด) ตรงกับ prog.best/prog.time/prog.stars ของต้นฉบับ
+  recordStackLevelResult: (level: number, result: { stars: number; score: number; timeMs: number }) => void
+  // Chunk 8: Daily Challenge — ไม่เกี่ยวกับ tierDSolo.level/soloProgress เลย (ไม่มี frontier ของตัวเอง)
+  // เก็บ best score สูงสุด/เวลาต่ำสุดต่อวัน (key = dailyDateKey() ของ puzzle engine) เหมือน
+  // recordStackLevelResult ทุกอย่าง แต่คนละ bucket (stackSolo.dailyBest ไม่ใช่ stackSolo.levels)
+  recordDailyChallengeResult: (dateKey: string, result: { score: number; timeMs: number }) => void
 }
 
 export const usePlayerStore = create<PlayerStore>()(
@@ -383,6 +482,67 @@ export const usePlayerStore = create<PlayerStore>()(
           },
         })
         return true
+      },
+      clearSoloLevel: (level, mode, maxLevel) => {
+        const { profile, status } = get()
+        if (status === 'error' || !profile) return { levelAdvanced: false, milestoneHit: false }
+        if (level !== profile.tierDSolo.level) return { levelAdvanced: false, milestoneHit: false } // ไม่ใช่ level ปัจจุบัน — ไม่ขยับอะไรเลย
+        const rawNext = level + 1
+        const nextLevel = typeof maxLevel === 'number' ? Math.min(rawNext, maxLevel) : rawNext
+        const prevProgress = profile.soloProgress
+        // Bronze (level < TIER_D_BRONZE_MAX_LEVEL) ไม่ได้ streak credit เหมือน tierDSolo.currentWinStreak
+        // ของ Rise (ดู engine/tierDSolo.ts's applyTierDLevelOutcome) — streak นี้แชร์กับ Stack ด้วย
+        const streak = level < TIER_D_BRONZE_MAX_LEVEL ? 0 : prevProgress.streak + 1
+        const bestStreak = Math.max(prevProgress.bestStreak, streak)
+        const milestoneHit = level % 10 === 0 && !prevProgress.milestonesClaimed.includes(level)
+        const milestonesClaimed = milestoneHit ? [...prevProgress.milestonesClaimed, level] : prevProgress.milestonesClaimed
+        const clearedBy = prevProgress.clearedBy[level] === undefined ? { ...prevProgress.clearedBy, [level]: mode } : prevProgress.clearedBy
+        set({
+          profile: {
+            ...profile,
+            tierDSolo: { ...profile.tierDSolo, level: nextLevel },
+            soloProgress: { streak, bestStreak, clearedBy, milestonesClaimed },
+          },
+        })
+        return { levelAdvanced: nextLevel !== level, milestoneHit }
+      },
+      failSoloLevel: () => {
+        const { profile, status } = get()
+        if (status === 'error' || !profile) return
+        set({ profile: { ...profile, soloProgress: { ...profile.soloProgress, streak: 0 } } })
+      },
+      recordStackLevelResult: (level, result) => {
+        const { profile, status } = get()
+        if (status === 'error' || !profile) return
+        const prevLevels = profile.stackSolo.levels
+        const prev = prevLevels[level]
+        const next: StackLevelProgress = {
+          stars: Math.max(prev?.stars ?? 0, result.stars),
+          bestScore: Math.max(prev?.bestScore ?? 0, result.score),
+          bestTimeMs: prev?.bestTimeMs == null ? result.timeMs : Math.min(prev.bestTimeMs, result.timeMs),
+        }
+        set({
+          profile: {
+            ...profile,
+            stackSolo: { ...profile.stackSolo, levels: { ...prevLevels, [level]: next } },
+          },
+        })
+      },
+      recordDailyChallengeResult: (dateKey, result) => {
+        const { profile, status } = get()
+        if (status === 'error' || !profile) return
+        const prevDaily = profile.stackSolo.dailyBest
+        const prev = prevDaily[dateKey]
+        const next = {
+          score: Math.max(prev?.score ?? 0, result.score),
+          timeMs: prev?.timeMs == null ? result.timeMs : Math.min(prev.timeMs, result.timeMs),
+        }
+        set({
+          profile: {
+            ...profile,
+            stackSolo: { ...profile.stackSolo, dailyBest: { ...prevDaily, [dateKey]: next } },
+          },
+        })
       },
     }),
     {

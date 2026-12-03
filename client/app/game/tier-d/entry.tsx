@@ -7,5 +7,5 @@ import { usePlayerStore } from '../../../src/offline/playerStore'
 // level มาจาก playerStore (local) ไม่ใช่ Supabase profile อีกต่อไป
 export default function TierDEntry() {
   const level = usePlayerStore(state => state.profile?.tierDSolo.level ?? 1)
-  return <DoorEntryTransition level={level} onFinish={() => router.replace('/game/tier-d')} onHowToPlay={() => router.push('/(auth)/onboarding')} />
+  return <DoorEntryTransition level={level} onFinish={() => router.replace('/game/tier-d/mode-select')} onHowToPlay={() => router.push('/(auth)/onboarding')} />
 }

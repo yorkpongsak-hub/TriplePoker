@@ -35,6 +35,7 @@ import { levelRewardSchedule, tierDLevelRewardPlan } from './engine/tierDRewards
 import { resolveGameRules, itemPolicyError, newMatchItemState, domainItem, type MatchItemState } from './engine/unifiedTierRules'
 import { usePlayerStore, TIER_D_ITEM_KEYS, type TierDItemKey } from './playerStore'
 import { submitFastestTime, submitLongestStreak } from '../services/playGamesService'
+import { shouldShowSoloInterstitial } from '../ads/soloInterstitialSchedule'
 
 export const TIER_D_SOLO_HUMAN_ID = 'local-player'
 
@@ -53,10 +54,7 @@ function freshMatchState(level: number, random: () => number, comboBotId?: strin
   return createTierDLevel(level, TIER_D_SOLO_HUMAN_ID, random, comboBotId ? { comboBotId } : undefined)
 }
 
-/** เริ่ม Level ใหม่จาก level ปัจจุบันใน playerStore (ไม่มี profile = เริ่มที่ level 1)
- * random เป็น parameter แยกไว้ (เหมือน engine เอง) ให้เทสคุมผลลัพธ์แบบ deterministic ได้ */
-export function startTierDSoloLevel(random: () => number = Math.random): TierDSoloSession {
-  const level = usePlayerStore.getState().profile?.tierDSolo.level ?? 1
+function buildFreshSession(level: number, random: () => number): TierDSoloSession {
   const state = freshMatchState(level, random)
   return {
     state,
@@ -67,6 +65,39 @@ export function startTierDSoloLevel(random: () => number = Math.random): TierDSo
     committedThrough: 0,
     levelStartedAt: Date.now(),
   }
+}
+
+// เก็บ session ที่คำนวณล่วงหน้าไว้ช่องเดียว (ไม่ persist ข้าม app restart) — ใช้คู่กับ
+// prefetchTierDSoloLevel() ที่หน้า levelComplete เรียกผ่าน InteractionManager ระหว่างโชว์ผลลัพธ์
+// กัน startTierDSoloLevel() ต้องรอ AI arrangement search (หนักขึ้นตาม level) สดตอนกดปุ่มเล่นต่อ
+let prefetchedSession: { level: number; session: TierDSoloSession } | null = null
+
+/** เริ่ม Level ใหม่จาก level ปัจจุบันใน playerStore (ไม่มี profile = เริ่มที่ level 1) — ใช้ของที่
+ * prefetch ไว้ล่วงหน้าถ้า level ตรงกัน (รีเซ็ต levelStartedAt ให้ตรงเวลาที่ผู้เล่นเริ่มเล่นจริง)
+ * random เป็น parameter แยกไว้ (เหมือน engine เอง) ให้เทสคุมผลลัพธ์แบบ deterministic ได้ */
+export function startTierDSoloLevel(random: () => number = Math.random): TierDSoloSession {
+  const level = usePlayerStore.getState().profile?.tierDSolo.level ?? 1
+  if (prefetchedSession && prefetchedSession.level === level) {
+    const session = prefetchedSession.session
+    prefetchedSession = null
+    session.levelStartedAt = Date.now()
+    return session
+  }
+  return buildFreshSession(level, random)
+}
+
+/** คำนวณ session ของ level ปัจจุบันใน playerStore ล่วงหน้า (เรียกตอนโชว์หน้า levelComplete ผ่าน
+ * InteractionManager — ตอนนั้น level ใน store ถูก clearSoloLevel/failSoloLevel อัปเดตแล้วเรียบร้อย
+ * เลยตรงกับ level ที่ startTierDSoloLevel() จะอ่านจริงพอดี ไม่ว่าชนะ (เลื่อนไป N+1) หรือแพ้ (N เดิม) */
+export function prefetchTierDSoloLevel(random: () => number = Math.random): void {
+  const level = usePlayerStore.getState().profile?.tierDSolo.level ?? 1
+  if (prefetchedSession?.level === level) return
+  prefetchedSession = { level, session: buildFreshSession(level, random) }
+}
+
+/** ล้าง cache ที่ prefetch ไว้ — ใช้กันเทสชุดต่างๆ เห็น cache ค้างจากเคสก่อนหน้า */
+export function clearTierDSoloPrefetch(): void {
+  prefetchedSession = null
 }
 
 export function submitArrangement(session: TierDSoloSession, arrangement: TierDArrangement): void {
@@ -109,7 +140,7 @@ export function commitCurrentGame(session: TierDSoloSession, random: () => numbe
 
 export type TierDSoloMatchOutcome =
   | { kind: 'next_match'; session: TierDSoloSession }
-  | { kind: 'level_complete'; playerWon: boolean; rewardedItems: { item: TierDItemKey; quantity: number }[]; milestoneTokensGranted: number }
+  | { kind: 'level_complete'; playerWon: boolean; rewardedItems: { item: TierDItemKey; quantity: number }[]; milestoneTokensGranted: number; interstitialDue: boolean }
 
 /** เรียกหลัง G3 ของ Match ถูก commit แล้ว (session.committedThrough===3) — รวมคะแนน Match นี้เข้า
  * cumulativeScores แล้วตัดสินว่าจะเดินต่อ Match ถัดไปใน Level เดียวกัน หรือจบ Level */
@@ -144,23 +175,28 @@ export function finishMatch(session: TierDSoloSession, random: () => number = Ma
 
 function completeLevel(level: number, playerWon: boolean, elapsedMs: number, finalScore: number, random: () => number): TierDSoloMatchOutcome {
   const store = usePlayerStore.getState()
-  if (!store.profile) return { kind: 'level_complete', playerWon, rewardedItems: [], milestoneTokensGranted: 0 } // status!=='ok' — ไม่มี profile ให้เขียนลง ถือว่าจบ level แบบไม่มีผลข้างเคียงใดๆ
+  if (!store.profile) return { kind: 'level_complete', playerWon, rewardedItems: [], milestoneTokensGranted: 0, interstitialDue: false } // status!=='ok' — ไม่มี profile ให้เขียนลง ถือว่าจบ level แบบไม่มีผลข้างเคียงใดๆ
   const beforeSolo = store.profile.tierDSolo
   store.recordTierDLevelResult({ won: playerWon, matchTimeMs: elapsedMs, matchScore: finalScore })
 
-  // level/currentWinStreak/bestWinStreak ของจริงมาจาก applyTierDLevelOutcome() ของ engine เอง
-  // (คุม Bronze exception ไว้แล้ว: level<51 ชนะก็ไม่นับ streak) ไม่คำนวณเองซ้ำที่นี่ — อ่านสดอีกรอบ
-  // หลัง recordTierDLevelResult (ไม่พึ่ง snapshot เดิมที่ถืออยู่ก่อนหน้า กันพังถ้าใครเพิ่ม logic ทีหลัง)
+  // currentWinStreak/bestWinStreak ของจริงมาจาก applyTierDLevelOutcome() ของ engine เอง (คุม Bronze
+  // exception ไว้แล้ว: level<51 ชนะก็ไม่นับ streak) ไม่คำนวณเองซ้ำที่นี่ — อ่านสดอีกรอบหลัง
+  // recordTierDLevelResult (ไม่พึ่ง snapshot เดิมที่ถืออยู่ก่อนหน้า กันพังถ้าใครเพิ่ม logic ทีหลัง)
+  // level ที่ engine คืนมาไม่ใช้แล้วตั้งแต่ Chunk 2 — clearSoloLevel/failSoloLevel ด้านล่างเป็นเจ้าของ
+  // tierDSolo.level แต่ผู้เดียวต่อจากนี้ (shared ข้าม Rise/Stack ดู playerStore.ts's SoloProgressState)
   const prevSolo = usePlayerStore.getState().profile!.tierDSolo
-  const rawNextProgress = applyTierDLevelOutcome(
+  const { currentWinStreak, bestWinStreak } = applyTierDLevelOutcome(
     { level: prevSolo.level, currentWinStreak: prevSolo.currentWinStreak, bestWinStreak: prevSolo.bestWinStreak },
     playerWon
   )
-  // Duel mode (level >= 1000) ยังไม่ได้พอร์ตเข้า offline runtime นี้เลย (ดูคอมเมนต์หัวไฟล์) — engine
-  // เองสลับ state ไปโหมด duel อัตโนมัติถ้า level ถึง 1000 ซึ่งหน้าจอนี้อ่านไม่รู้จัก กันไว้ก่อนด้วยการ
-  // ล็อกไม่ให้ไต่เกิน 999 จนกว่าจะพอร์ต Duel mode จริง (ของเดิมที่ล็อกเอาไว้ชั่วคราวเท่านั้น)
-  const nextProgress = { ...rawNextProgress, level: Math.min(rawNextProgress.level, TIER_D_DUEL_MIN_LEVEL - 1) }
-  store.setTierDSoloProgress(nextProgress)
+  store.setTierDSoloProgress({ currentWinStreak, bestWinStreak })
+
+  // Duel mode (level >= 1000) ยังไม่ได้พอร์ตเข้า offline runtime นี้เลย (ดูคอมเมนต์หัวไฟล์) — ส่ง
+  // TIER_D_DUEL_MIN_LEVEL-1 เป็น maxLevel กัน clearSoloLevel ไต่เกิน 999 จนกว่าจะพอร์ต Duel mode จริง
+  // (ของเดิมที่ล็อกเอาไว้ชั่วคราวเท่านั้น — Stack เรียก clearSoloLevel ด้วย maxLevel เดียวกันนี้เช่นกัน
+  // ที่ stackSoloLocalRuntime.ts's completeStackLevel() เพราะ level เป็น counter เดียวกัน)
+  if (playerWon) store.clearSoloLevel(level, 'D', TIER_D_DUEL_MIN_LEVEL - 1)
+  else store.failSoloLevel()
 
   // Submit เฉพาะตอนทำสถิติใหม่จริงๆ (ไม่ใช่ทุกจบเลเวล) ขึ้น Play Games — ไม่มี tournament/reward
   // ใดๆ ผูกอยู่แล้ว แค่คะแนนเทียบกับผู้เล่นคนอื่นผ่าน native leaderboard UI
@@ -181,7 +217,13 @@ function completeLevel(level: number, playerWon: boolean, elapsedMs: number, fin
     if (level === 500 && store.claimTierDMilestone(500, 10_000)) milestoneTokensGranted += 10_000
   }
 
-  return { kind: 'level_complete', playerWon, rewardedItems, milestoneTokensGranted }
+  // Chunk 6: ยิง interstitial ได้เฉพาะตอนชนะเท่านั้น (ตาราง threshold เดียวกับ Stack เพราะแชร์
+  // level counter เดียวกัน) — UI layer เป็นคนเรียก adProvider.showInterstitial() จริงตอนกดออกจาก
+  // หน้า Level Cleared (natural break) ไม่ใช่ที่นี่ ที่นี่แค่ "ควรโชว์ไหม" เฉยๆ
+  const interstitialDue = playerWon && shouldShowSoloInterstitial({
+    level, now: Date.now(), lastInterstitialAt: usePlayerStore.getState().profile?.ad.lastInterstitialAt ?? null,
+  })
+  return { kind: 'level_complete', playerWon, rewardedItems, milestoneTokensGranted, interstitialDue }
 }
 
 // สร้างใหม่ตามรอยของ tierDRewardService.ts's grant_tier_d_level_random_item (ฝั่ง Supabase เดิม
@@ -189,7 +231,7 @@ function completeLevel(level: number, playerWon: boolean, elapsedMs: number, fin
 // ใช้กฎที่มีจริงแค่ 2 จุดคือ levelRewardSchedule (level นี้ได้ของไหม) กับ tierDLevelRewardPlan
 // (ได้กี่ชนิด/ชนิดละกี่ชิ้น) แล้วสุ่มเลือกว่าชนิดไหนเองแบบง่ายที่สุดเท่าที่กฎที่มีอยู่จริงจะยืนยันได้
 // — นี่คือการสร้างใหม่ (reconstruction) ไม่ใช่การพอร์ตของเดิม
-function rollRewardItems(level: number, random: () => number): { item: TierDItemKey; quantity: number }[] {
+export function rollRewardItems(level: number, random: () => number): { item: TierDItemKey; quantity: number }[] {
   const schedule = levelRewardSchedule(level, random)
   if (schedule.kind === 'none') return []
   const plan = tierDLevelRewardPlan(level)

@@ -1,5 +1,5 @@
 export type ClientAdMode = 'mock' | 'google_test' | 'production'
-export type RewardedContext = 'DAILY_STREAK' | 'RANDOM_ITEM' | 'SELECTED_ITEM_REFILL' | 'TOKEN_RESCUE' | 'PROGRESSION_REWARD' | 'POST_GAME_ANALYSIS'
+export type RewardedContext = 'DAILY_STREAK' | 'RANDOM_ITEM' | 'SELECTED_ITEM_REFILL' | 'TOKEN_RESCUE' | 'PROGRESSION_REWARD' | 'POST_GAME_ANALYSIS' | 'STACK_ASSIST'
 
 export const GOOGLE_ANDROID_TEST_AD_UNIT_IDS = {
   banner: 'ca-app-pub-3940256099942544/6300978111',
