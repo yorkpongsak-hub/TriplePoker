@@ -59,7 +59,7 @@ describe('tapCard / undo / shuffleBoard — กฎพื้นฐาน', () => 
 
   test('undo ย้อนไพ่ที่เพิ่งเล่นกลับขึ้นกระดาน (on[i] กลับเป็น 1, pile สั้นลง)', () => {
     const g = createStackGame(1, false, 'x')
-    const i = g.board.findIndex((_, idx) => g.freeAt(g.on, idx) && !lockedB(g, idx))
+    const i = g.board.findIndex((_, idx) => g.freeAt(g.on, idx))
     const before = g.pile.length
     tapCard(g, i)
     expect(g.pile.length).toBe(before + 1)
@@ -71,15 +71,15 @@ describe('tapCard / undo / shuffleBoard — กฎพื้นฐาน', () => 
     expect(g.assist).toBe(true)
   })
 
-  test('shuffleBoard คงจำนวนไพ่บนกระดานเท่าเดิม แค่สลับตำแหน่ง และล้าง peek', () => {
+  test('shuffleBoard คงจำนวนไพ่บนกระดานเท่าเดิม แค่สลับตำแหน่ง', () => {
     const g = createStackGame(50, false, 'x')
-    g.peek.add(0)
     const before = g.board.map(c => c.id).filter((_, i) => g.on[i]).sort()
+    g.peek.add(0)
     shuffleBoard(g, () => 0.42)
     const after = g.board.map(c => c.id).filter((_, i) => g.on[i]).sort()
     expect(after).toEqual(before)
-    expect(g.peek.size).toBe(0)
     expect(g.assist).toBe(true)
+    expect(g.peek.size).toBe(0)
   })
 
   test('usableExists คืน boolean ไม่ throw บนกระดานสดใหม่ทุก level ที่สุ่มเช็ค', () => {

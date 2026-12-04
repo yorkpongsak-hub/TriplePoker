@@ -13,8 +13,8 @@
 // applyPurge() ปลดจริงทีหลัง (ตรงกับจังหวะ purgeDupA เดิมที่ renderGame() แสดงไพ่ก่อน boom แล้วค่อย
 // on[i]=0 หลัง wait) engine เองยังไม่มี setTimeout/Promise ใดๆ ทั้งสิ้น — จังหวะเวลาทั้งหมดอยู่ที่ UI
 
-import { faceKey, isJoker, makeJoker, type StackCard } from './cards'
 import { rng } from './rng'
+import { faceKey, isJoker, makeJoker, type StackCard } from './cards'
 import { coverMap, freeChecker } from './layout'
 import { bestScoreWild, handRank, scorePile, type StackPileResult } from './scoring'
 import { type StackBoardResult } from './generator'
@@ -34,7 +34,25 @@ export function rankName(score: number): string {
   return HAND_RANK_LABELS[handRank(score)]
 }
 
-/** สัดส่วนไพ่ที่ถูกคว่ำหน้าลง (face-down) ต่อด่าน — เลเวล<=10 ไม่มีเลย ไล่ขึ้นถึงเพดาน 60% */
+/** มติลุงเยาะ 2026-12-04: บาง layout (เช่น "Split Plateau") มีช่องว่างจริงระหว่างกลุ่มไพ่ในพิกัดดิบของ
+ * layout.ts (ตั้งใจ ห้ามแก้ตัวเลขพิกัด) — แต่ตอน "เรนเดอร์" ไม่ต้องการให้เห็นช่องว่างนั้นอีกต่อไป (ไพ่จะได้
+ * ขยายใหญ่ขึ้นได้เต็มพื้นที่จอ) ฟังก์ชันนี้บีบ "ระยะกระโดด" ที่มากกว่าระยะห่างไพ่ปกติ (2 หน่วย) ให้เหลือ
+ * เท่าระยะห่างไพ่ปกติพอดี (ชนขอบ ไม่เหลือช่องว่าง) ใช้เฉพาะคำนวณตำแหน่ง/ขนาดบอร์ดตอนเรนเดอร์เท่านั้น —
+ * ไม่กระทบ freeChecker/coverMap ที่ยังอ่านพิกัดดิบเดิมเป๊ะ (กติกาเกมไม่เปลี่ยน) */
+function compactAxis(raw: number[]): Map<number, number> {
+  const xs = [...new Set(raw)].sort((a, b) => a - b)
+  const map = new Map<number, number>()
+  let cursor = xs[0] ?? 0
+  map.set(xs[0], cursor)
+  for (let i = 1; i < xs.length; i++) {
+    cursor += Math.min(2, xs[i] - xs[i - 1])
+    map.set(xs[i], cursor)
+  }
+  return map
+}
+
+/** อัตราส่วนไพ่ deck B ที่ถูกบังด้านบนที่จะเริ่มเกมเป็นไพ่หงายหลัง (ต้องแตะเพื่อ peek ก่อนรู้ว่าใบไหน) —
+ * level<=10 (tutorial) = 0% ไล่ขึ้นถึง 60% ที่ level ~310 ขึ้นไป (endless ช่วงกลาง) */
 export function hiddenRatio(level: number): number {
   return level <= 10 ? 0 : Math.min(0.6, 0.15 + ((level - 10) / 300) * 0.45)
 }
@@ -66,6 +84,9 @@ export interface StackGameState {
   daily: boolean
   lv: StackBoardResult
   covers: number[][]
+  /** ตำแหน่ง x/y ของ slot แต่ละใบ "หลังบีบช่องว่าง" ไว้ใช้เรนเดอร์เท่านั้น (ดู compactAxis) — index
+   * ตรงกับ lv.slots/board เป๊ะ, z ไม่เปลี่ยนใช้ lv.slots[i].z ตรงๆ ได้เลย */
+  slotsCompact: { x: number; y: number }[]
   freeAt: (present: ArrayLike<number>, index: number) => boolean
   bwPx: number
   bhPx: number
@@ -88,7 +109,7 @@ export interface StackGameState {
 }
 
 /** สร้างเกมใหม่ของ level นี้ — deterministic 100% ต่อ (level, daily, salt) ไม่มี Math.random เลย
- * (บอร์ดมาจาก getLevel/getDailyLevel ที่ deterministic อยู่แล้ว, การตัดสินไพ่คว่ำหน้าก็ผูกกับ lv.seed เอง) */
+ * (บอร์ดมาจาก getLevel/getDailyLevel ที่ deterministic อยู่แล้ว) */
 export function createStackGame(level: number, daily: boolean, salt: string): StackGameState {
   const lv = daily ? getDailyLevel() : getCachedLevel(level, salt)
   const covers = coverMap(lv.slots)
@@ -100,10 +121,13 @@ export function createStackGame(level: number, daily: boolean, salt: string): St
   const down = new Set<number>()
   for (let i = 0; i < n; i++) if (isCov(i) && rr() < hr) down.add(i)
   const freeAt = freeChecker(lv.slots)
-  const bwPx = Math.max(...lv.slots.map(t => t.x)) * UX + 45 + 12
-  const bhPx = Math.max(...lv.slots.map(t => t.y)) * UY + 60 + 16
+  const xMap = compactAxis(lv.slots.map(t => t.x))
+  const yMap = compactAxis(lv.slots.map(t => t.y))
+  const slotsCompact = lv.slots.map(t => ({ x: xMap.get(t.x)!, y: yMap.get(t.y)! }))
+  const bwPx = Math.max(...slotsCompact.map(t => t.x)) * UX + 45 + 12
+  const bhPx = Math.max(...slotsCompact.map(t => t.y)) * UY + 60 + 16
   return {
-    level, daily, lv, covers, freeAt, bwPx, bhPx, on, down, peek: new Set(), board: lv.board.slice(),
+    level, daily, lv, covers, slotsCompact, freeAt, bwPx, bhPx, on, down, peek: new Set(), board: lv.board.slice(),
     sets: daily ? 4 : setsForLevel(level),
     s: 0, p: 0, pile: [], hist: [], slot: 0, score: 0, used: 0, assist: false,
     t0: Date.now(), done: false, busy: false,
@@ -112,8 +136,8 @@ export function createStackGame(level: number, daily: boolean, salt: string): St
 
 export const isFree = (g: StackGameState, i: number): boolean => g.freeAt(g.on, i)
 export const isCovTop = (g: StackGameState, i: number): boolean => g.covers[i].some(j => !!g.on[j])
-export const lockedB = (g: StackGameState, i: number): boolean => g.board[i].deck === 'B' && g.s < 2
 export const isFaceDown = (g: StackGameState, i: number): boolean => isCovTop(g, i) && g.down.has(i) && !g.peek.has(i)
+export const lockedB = (g: StackGameState, i: number): boolean => g.board[i].deck === 'B' && g.s < 2
 export const comm = (g: StackGameState): StackCard[] => g.lv.community[g.p]
 export const ai = (g: StackGameState) => g.lv.aiSets[g.s][g.p]
 export const pileCards = (g: StackGameState): StackCard[] => g.pile.map(x => x.c)
@@ -226,10 +250,10 @@ function afterPlace(g: StackGameState): StackAfterPlaceResult {
 
 export type StackTapResult =
   | { kind: 'ignored' }
-  | { kind: 'peeked' }
   | { kind: 'blocked'; bothSides: boolean }
   | { kind: 'locked' }
   | { kind: 'duplicate' }
+  | { kind: 'peeked' }
   | { kind: 'joker_banked'; after: StackAfterPlaceResult }
   | { kind: 'played'; after: StackAfterPlaceResult }
 

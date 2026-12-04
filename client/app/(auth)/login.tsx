@@ -19,6 +19,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
 import { supabase } from '../../src/services/supabaseService'
 import { useAuthStore } from '../../src/store/authStore'
+import { OFFLINE_V1 } from '../../src/config/releaseScope'
 
 const triplePokerLogo = require('../../assets/images/triple_poker_icon.png')
 // ─── ธีมสีหลักของแอป ──────────────────────────────────────
@@ -169,7 +170,10 @@ export default function LoginScreen() {
             </TouchableOpacity>
           </View>
 
-        <TouchableOpacity style={styles.googleBtn} onPress={() => router.replace('/launch')}>
+        {/* มติลุงเยาะ 2026-12-02: v1.0 ออฟไลน์ล้วนตัดหน้า onboarding (launch.tsx) ออกจาก flow
+            เข้าเกมแล้ว — ปุ่มนี้เคยลืมอัปเดตตอนทำ root redirect (app/(tabs)/index.tsx) จึงยังพาไป
+            /launch เดิมอยู่ แก้ให้ใช้สวิตช์เดียวกัน ตรงเข้า Open the Door เลยเมื่อ OFFLINE_V1 */}
+        <TouchableOpacity style={styles.googleBtn} onPress={() => router.replace(OFFLINE_V1 ? '/game/tier-d/entry' : '/launch')}>
           <Text style={styles.googleBtnText}>Play Three Piles - Free Solo</Text>
         </TouchableOpacity>
 

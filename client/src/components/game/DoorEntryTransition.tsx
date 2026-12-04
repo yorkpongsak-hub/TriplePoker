@@ -27,7 +27,7 @@ const ROYAL_FLUSH = [
  * Presentation-only Tier D entry.  The image already includes the Rise emblem,
  * so its two clipped halves carry the emblem apart without rendering a duplicate.
  */
-export default function DoorEntryTransition({ onFinish, onHowToPlay, level }: { onFinish: () => void; onHowToPlay?: () => void; level?: number }) {
+export default function DoorEntryTransition({ onFinish, onHowToPlay, level }: { onFinish: (mode: 'stack' | 'rise') => void; onHowToPlay?: () => void; level?: number }) {
   const locale = useI18n(state => state.locale)
   const { width, height } = useWindowDimensions()
   const profile = useAuthStore(state => state.profile)
@@ -38,16 +38,18 @@ export default function DoorEntryTransition({ onFinish, onHowToPlay, level }: { 
   const fade = useRef(new Animated.Value(1)).current
   const timers = useRef<ReturnType<typeof setTimeout>[]>([])
   const [reducedMotion, setReducedMotion] = useState(false)
-  const [started, setStarted] = useState(false)
+  // เลือกโหมดตรงจากหน้า door เลย (ตรงกับต้นฉบับ: .modes มี doorBtn="PLAY STACK"+doorTD="PLAY RISE"
+  // อยู่บนหน้าเดียวกัน) ไม่ใช่ boolean started เดิมที่ต้องไปเลือกต่อที่ mode-select อีกหน้า
+  const [started, setStarted] = useState<'stack' | 'rise' | null>(null)
   const [entryMessage] = useState(() => ENTRY_MESSAGES[Math.floor(Math.random() * ENTRY_MESSAGES.length)])
   const finished = useRef(false)
 
   useEffect(() => { void initPlayGamesSession() }, [])
 
   const finish = () => {
-    if (finished.current) return
+    if (finished.current || !started) return
     finished.current = true
-    onFinish()
+    onFinish(started)
   }
 
   // ให้ผู้เล่นข้ามฉาก door-open 4.5 วิได้เอง (เดิมบังคับดูทุก 10 level ไม่มีทางข้ามเลย)
@@ -146,7 +148,13 @@ export default function DoorEntryTransition({ onFinish, onHowToPlay, level }: { 
         />
       </View>
       <Text style={styles.readyLevel}>{level ? t('entry.level', { level }, locale) : t('common.continue', {}, locale)}</Text>
-      <View style={styles.readyArea}><GameActionButton size="large" label={t('entry.openDoor', {}, locale)} onPress={() => setStarted(true)} style={styles.entryAction}/>{onHowToPlay?<GameActionButton size="small" variant="secondary" animation="none" label={t('entry.howToPlay', {}, locale)} onPress={onHowToPlay} style={styles.guideAction}/>:null}</View>
+      <View style={styles.readyArea}>
+        <View style={styles.modeRow}>
+          <GameActionButton size="large" label={t('entry.playStack', {}, locale)} onPress={() => setStarted('stack')} style={styles.entryAction}/>
+          <GameActionButton size="large" variant="secondary" label={t('entry.playRise', {}, locale)} onPress={() => setStarted('rise')} style={styles.entryAction}/>
+        </View>
+        {onHowToPlay ? <GameActionButton size="small" variant="secondary" animation="none" label={t('entry.howToPlay', {}, locale)} onPress={onHowToPlay} style={styles.guideAction}/> : null}
+      </View>
     </> : null}
     {started ? <Pressable accessibilityRole="button" accessibilityLabel="Skip" onPress={skip} style={styles.skipButton} hitSlop={12}>
       <Text style={styles.skipText}>Skip ›</Text>
@@ -290,7 +298,8 @@ const styles = StyleSheet.create({
   statLabel: { width: 96, color: '#bfd7c5', fontSize: 7, fontWeight: '800', lineHeight: 11 },
   statValue: { width: 32, color: '#fff2b2', fontSize: 8, fontWeight: '900', lineHeight: 11, textAlign: 'right', fontVariant: ['tabular-nums'] },
   readyArea: { position: 'absolute', left: 24, right: 24, bottom: '6.5%', zIndex: 20, alignItems: 'center', gap: 13 },
-  entryAction: { width: 236 },
+  modeRow: { flexDirection: 'row', gap: 10 },
+  entryAction: { width: 160 },
   guideAction: { width: 160 },
   readyLevel: { position: 'absolute', top: '59%', left: 24, right: 24, zIndex: 20, color: '#fff1bb', fontSize: 21, fontWeight: '900', letterSpacing: 2, textAlign: 'center', textShadowColor: '#7b4700', textShadowRadius: 11 },
   nextLevelButton: { minWidth: 200, alignItems: 'center', paddingHorizontal: 24, paddingVertical: 13, borderRadius: 10, backgroundColor: '#ffd76a', borderWidth: 1.5, borderColor: '#fff4bc', shadowColor: '#ffd76a', shadowOpacity: .7, shadowRadius: 12, elevation: 9 },

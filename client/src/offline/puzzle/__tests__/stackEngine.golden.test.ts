@@ -8,8 +8,6 @@ import * as Port from '../index'
 
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const Original = require('../__fixtures__/stackOriginalBundle.js')
-// quickSolve (V) ของต้นฉบับไม่ได้ export ออกมาเฉยๆ (ดู comment ในไฟล์) ใช้ fixture คนละตัวที่ expose
-// เพิ่ม 1 บรรทัดด้วยวิธีเดียวกับ export เดิมทุกตัว เฉพาะเทส quickSolve เท่านั้น — เทสอื่นใช้ Original ด้านบน
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const OriginalWithInternals = require('../__fixtures__/stackOriginalBundleWithInternals.js')
 
@@ -91,8 +89,8 @@ describe('Stack engine golden test — ต้องตรงกับ stack_prot
   test('freeChecker ตรงกันทุก layout บน present mask สุ่มหลายแบบ', () => {
     for (const layout of Port.LAYOUTS) {
       const slots = layout.slots()
-      const oursCheck = Port.freeChecker(slots)
-      const theirsCheck = Original.freeChecker(slots)
+      const ourCheck = Port.freeChecker(slots)
+      const theirCheck = Original.freeChecker(slots)
       const n = slots.length
       const masks = [
         new Uint8Array(n).fill(1),
@@ -102,7 +100,7 @@ describe('Stack engine golden test — ต้องตรงกับ stack_prot
       ]
       for (const mask of masks) {
         for (let i = 0; i < n; i++) {
-          expect(oursCheck(mask, i)).toBe(theirsCheck(mask, i))
+          expect(ourCheck(mask, i)).toBe(theirCheck(mask, i))
         }
       }
     }
@@ -112,9 +110,7 @@ describe('Stack engine golden test — ต้องตรงกับ stack_prot
     const levelsForSolve = [1, 5, 15, 30, 101, 300, 601, 1000, 1801]
     for (const level of levelsForSolve) {
       const board = Port.getLevel(level, SALTS[0])
-      const oursResult = Port.quickSolve(board, 50000)
-      const theirsResult = OriginalWithInternals.quickSolve(board, 50000)
-      expect(oursResult).toBe(theirsResult)
+      expect(Port.quickSolve(board, 50000)).toBe(OriginalWithInternals.quickSolve(board, 50000))
     }
   })
 })

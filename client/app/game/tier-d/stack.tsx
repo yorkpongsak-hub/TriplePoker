@@ -94,22 +94,39 @@ function fmtTime(ms: number): string {
 
 /** คำนวณสเกลบอร์ด (k) + ขนาดไพ่ใน duel box (cw/ch) ให้พอดีพื้นที่ felt ที่วัดได้จริงผ่าน onLayout —
  * เป็นการพอร์ต "เจตนา" ของ fitBoard() ต้นฉบับ (บอร์ด+ไพ่ duel ย่อ/ขยายพร้อมกัน) ไม่ใช่สมการ DOM เป๊ะทุกตัว
- * (scope cut ที่แจ้งไว้ก่อนเริ่ม Chunk 4) — ใช้ RN layout จริงแทนการจำลอง document flow */
+ * (scope cut ที่แจ้งไว้ก่อนเริ่ม Chunk 4) — ใช้ RN layout จริงแทนการจำลอง document flow
+ *
+ * ไพ่ duel = 1.5 × ไพ่กระดาน ตามคอมเมนต์ต้นฉบับ (stack_prototype.html's fitBoard(): "ไพ่ในกล่องดวล
+ * (1.5 × ไพ่กระดาน) ย่อ/ขยายพร้อมกัน") — เดิม Chunk 4 พอร์ตเป็น 45*k ตรงๆ ไม่ได้คูณ 1.5 ตกไป (บั๊ก
+ * ที่ทำให้ไพ่ duel ดูเล็กกว่าที่ตั้งใจ) ลุงเยาะเทสจริงแล้วขอใหญ่ขึ้น ~50% ตรงกับค่า 1.5 นี้เป๊ะ
+ *
+ * capCw คำนวณจากแถวดวลเดียวที่รวม AI(3 ใบ)+กองกลาง(2 ใบ)+slot ผู้เล่น(5 ใบ) ไว้แถวเดียวกัน (ดู
+ * duelRow ใน render ด้านล่าง) ใบถัดไปในกลุ่มเดียวกัน overlap -0.4*cw (เหลือเห็น 0.6*cw/ใบ):
+ * AI 3 ใบ = cw*(1+0.6*2)=2.2cw · กองกลาง 2 ใบ = cw*(1+0.6*1)=1.6cw · slot 5 ใบ = cw*(1+0.6*4)=3.4cw
+ * รวม 7.2cw + gap ระหว่าง 3 กลุ่ม (styles.duelGroupGap.marginLeft=10, มี 2 gap) + padding กล่อง duel
+ * (styles.duel.padding=10, ซ้าย+ขวา=20)
+ *
+ * ไพ่บนกระดาน (k) กับไพ่ duel (cw/ch) แยกสเกลกันแล้ว (เดิมผูก k ตัวเดียวกันตามเจตนาต้นฉบับด้านบน)
+ * เพราะลุงเยาะเทสจริงแล้วยืนยัน duel box ลงตัวดีแล้ว ห้ามโตตามไปด้วยตอนขยายกระดาน — duelK ยังคำนวณ
+ * จากอัตราส่วนความกว้างเดียวกับก่อนแก้ (เพดาน 1.25 เท่าเดิม) ส่วน boardK ยกเพดานเป็น 2.5 ให้ไพ่บน
+ * กระดานขยายได้เท่าที่พื้นที่จอยังไหว (บาง level/layout ความกว้างบอร์ดเสมือนใกล้เพดานเดิมอยู่แล้ว เลย
+ * โตได้ไม่เท่ากันทุก level ตามที่ลุงเยาะเลือก "ขยายเท่าที่จอไหว" แทนบังคับ 2 เท่าตายตัว) */
 function computeFit(feltW: number, feltH: number, duelW: number, boardW: number, boardH: number) {
-  if (!feltW || !feltH || !boardW || !boardH) return { k: 1, cw: 45, ch: 60 }
-  const kW = Math.max(0.3, Math.min(1.25, (feltW - 16) / boardW))
-  const capCw = duelW > 0 ? Math.max(20, (duelW - 24 - 20) / 5.4) : 999
+  if (!feltW || !feltH || !boardW || !boardH) return { k: 1, cw: 67.5, ch: 90 }
+  const ratioW = (feltW - 16) / boardW
+  const duelK = Math.max(0.3, Math.min(1.25, ratioW))
+  const DUEL_GROUP_GAP = 10
+  const capCw = duelW > 0 ? Math.max(20, (duelW - 20 - DUEL_GROUP_GAP * 2) / 7.2) : 999
+  const cw = Math.min(45 * 1.5 * duelK, capCw)
+  const ch = (cw * 60) / 45
+
   const FBAR_H = 64
-  let k = kW
+  let k = Math.max(0.3, Math.min(2.5, ratioW))
   for (let it = 0; it < 6; it++) {
-    const cw = Math.min(45 * k, capCw)
-    const ch = (cw * 60) / 45
     const totalH = boardH * k + FBAR_H + 24 // พื้นที่ felt เอง (board+fbar), ไม่รวม duel (วัด feltH แยกจาก duel แล้ว)
-    if (totalH <= feltH || k <= 0.3) { void ch; break }
+    if (totalH <= feltH || k <= 0.3) break
     k = Math.max(0.3, k * (feltH / totalH))
   }
-  const cw = Math.min(45 * k, capCw)
-  const ch = (cw * 60) / 45
   return { k, cw, ch }
 }
 
@@ -419,29 +436,35 @@ export default function TierDStack() {
               : <Text style={styles.rkWait}>Add {3 - pc.length} more</Text>}
           </View>
         </View>
+        {/* AI/กองกลาง/slot ผู้เล่น อยู่แถวเดียวกันเสมอ (ตรงกับ .one row ของต้นฉบับ: grp.ai/grp.sh/
+            grp.me) — แต่ก่อนพอร์ตเป็น 3 duelRow ซ้อนกันคนละแถว ลุงเยาะเทสจริงแล้วขอรวมแถวกลับคืน */}
         <View style={styles.duelRow}>
-          {a.cards.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }}>{cardFace(c, fit.cw, fit.ch, false)}</View>)}
+          <View style={styles.duelGroup}>
+            {a.cards.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }}>{cardFace(c, fit.cw, fit.ch, false)}</View>)}
+          </View>
+          <View style={[styles.duelGroup, styles.duelGroupGap]}>
+            {cm.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }}>{cardFace(c, fit.cw, fit.ch, false, COMM_BORDER)}</View>)}
+          </View>
+          <View style={[styles.duelGroup, styles.duelGroupGap, styles.duelGroupMe]}>
+            {Array.from({ length: 5 }).map((_, k) => {
+              const played = session.pile[k]
+              if (played) {
+                return (
+                  <Animated.View key={k} style={[{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }, winVfx?.phase === 'burst' && burstStyle]}>
+                    {cardFace(played.c, fit.cw, fit.ch, false)}
+                  </Animated.View>
+                )
+              }
+              return <View key={k} style={[styles.emptySlot, { width: fit.cw, height: fit.ch, marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }, k < 3 && styles.emptySlotNeed]} />
+            })}
+          </View>
         </View>
-        <View style={styles.duelRow}>
-          {cm.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }}>{cardFace(c, fit.cw, fit.ch, false, COMM_BORDER)}</View>)}
-        </View>
-        <View style={styles.duelRow}>
-          {Array.from({ length: 5 }).map((_, k) => {
-            const played = session.pile[k]
-            if (played) {
-              return (
-                <Animated.View key={k} style={[{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }, winVfx?.phase === 'burst' && burstStyle]}>
-                  {cardFace(played.c, fit.cw, fit.ch, false)}
-                </Animated.View>
-              )
-            }
-            return <View key={k} style={[styles.emptySlot, { width: fit.cw, height: fit.ch, marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }, k < 3 && styles.emptySlotNeed]} />
-          })}
-        </View>
-        {winVfx?.phase === 'reveal' && <WinRevealBanner pending={winVfx.pending} aiScore={a.score} />}
       </View>
 
       <View style={styles.felt}>
+        {/* ลุงเยาะเทสจริงแล้วขอย้าย Hand Ranking ตอนหงายไพ่มาไว้บริเวณว่างเหนือกองไพ่ในกล่อง stack
+            (เดิมลอยอยู่กลางกล่อง slot ด้านบน ทับแถวไพ่ AI/กองกลาง/ผู้เล่นที่ตอนนี้แน่นขึ้นมากแล้ว) */}
+        {winVfx?.phase === 'reveal' && <WinRevealBanner pending={winVfx.pending} aiScore={a.score} />}
         <View style={styles.boardWrap} onLayout={onFeltLayout}>
           <View style={{ width: session.bwPx * fit.k, height: session.bhPx * fit.k }}>
             {session.lv.slots.map((sl, i) => {
@@ -452,8 +475,13 @@ export default function TierDStack() {
               const faceDown = isFaceDown(session, i)
               const covered = !free && !faceDown
               const w = 45 * fit.k, h = 60 * fit.k
-              const left = (sl.x * UX + 6 - sl.z * 3) * fit.k
-              const top = (sl.y * UY + 10 - sl.z * 5) * fit.k
+              // มติลุงเยาะ 2026-12-04: ไพ่ชั้นเดียวกัน (z เท่ากัน) ต้องชนขอบพอดีเท่านั้น ไม่ทับกัน — ใช้
+              // ตำแหน่งที่บีบช่องว่างแล้ว (slotsCompact ดู comment ที่ compactAxis ใน stackRuntime.ts)
+              // แทน sl.x/sl.y ดิบ ปิดช่องว่างที่บาง layout (เช่น Split Plateau) มีโดยตั้งใจในข้อมูลดิบ
+              // ไพ่ต่างชั้นยังเยื้องทแยงซ้อนกันได้ตามปกติ (-sl.z*3/-sl.z*5) ไม่เปลี่ยน
+              const cp = session.slotsCompact[i]
+              const left = (cp.x * UX + 6 - sl.z * 3) * fit.k
+              const top = (cp.y * UY + 10 - sl.z * 5) * fit.k
               return (
                 <Pressable
                   key={i}
@@ -586,20 +614,30 @@ const styles = StyleSheet.create({
   stats: { flexDirection: 'row', justifyContent: 'space-between', marginHorizontal: 10, marginBottom: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, backgroundColor: PANEL, borderWidth: 1, borderColor: BORDER },
   statLab: { color: TEXT_DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
   statBig: { color: TEXT, fontSize: 16, fontWeight: '800' },
-  duel: { marginHorizontal: 10, padding: 10, borderRadius: 14, backgroundColor: PANEL, borderWidth: 1, borderColor: BORDER, gap: 6 },
+  // ลุงเยาะขอกล่อง slot ด้านบนเป็นแถบสีดำยาวเกือบเต็มความกว้างจอ (เทียบรูปอ้างอิง) — margin แคบลง + พื้นหลังเข้มขึ้นจาก PANEL (เขียว) เป็นดำเกือบมิด
+  duel: { marginHorizontal: 4, padding: 10, borderRadius: 14, backgroundColor: '#0B0B0B', borderWidth: 1, borderColor: '#262626', gap: 6 },
   duelHdr: { flexDirection: 'row', justifyContent: 'space-between' },
   lab2: { color: TEXT_DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
   rk: { fontSize: 13, fontWeight: '800' },
   rkWait: { color: TEXT_DIM, fontSize: 11, fontWeight: '600' },
   duelRow: { flexDirection: 'row', alignItems: 'center', minHeight: 10 },
-  winBannerAnchor: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, alignItems: 'center', justifyContent: 'center' },
+  duelGroup: { flexDirection: 'row', alignItems: 'center' },
+  duelGroupGap: { marginLeft: 10 },
+  duelGroupMe: { flex: 1, justifyContent: 'flex-end' },
+  winBannerAnchor: { position: 'absolute', left: 0, right: 0, top: 6, alignItems: 'center', zIndex: 20 },
   winBanner: { backgroundColor: 'rgba(10,26,16,0.94)', borderWidth: 1, borderColor: GOLD, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 18, alignItems: 'center', gap: 2 },
   winBannerTitle: { color: GOLD, fontSize: 16, fontWeight: '800', letterSpacing: 0.5 },
   winBannerSub: { color: TEXT_DIM, fontSize: 11 },
   winBannerPts: { color: GREEN_HI, fontSize: 13, fontWeight: '800', marginTop: 2 },
   felt: { flex: 1, marginHorizontal: 10, marginTop: 6, marginBottom: 4, borderRadius: 16, borderWidth: 2, borderColor: FELT_BORDER, backgroundColor: FELT, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', paddingVertical: 8 },
   boardWrap: { width: '100%', flex: 1, alignItems: 'center', justifyContent: 'center' },
-  tile: { position: 'absolute', backgroundColor: TILE_BASE, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  tile: {
+    position: 'absolute', backgroundColor: TILE_BASE, borderRadius: 8, alignItems: 'center', justifyContent: 'center',
+    // มิติแบบเดียวกับ .t ใน stack_prototype.html (box-shadow: inset -2px -3px 0 #8A521D, 0 3px 6px #04110A) —
+    // RN ไม่มี inset shadow จริง จึงจำลองขอบเข้มล่าง/ขวาด้วย border แทน ส่วน drop shadow ใช้ elevation (Android)
+    borderBottomWidth: 2, borderRightWidth: 2, borderBottomColor: '#8A521D', borderRightColor: '#8A521D',
+    shadowColor: '#04110A', shadowOffset: { width: 0, height: 3 }, shadowOpacity: 0.6, shadowRadius: 4, elevation: 4,
+  },
   tileFree: { borderWidth: 2, borderColor: GOLD },
   tileCovered: { opacity: 0.62 },
   tileHinted: { borderWidth: 2, borderColor: GREEN_HI },

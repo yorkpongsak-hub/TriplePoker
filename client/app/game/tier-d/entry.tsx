@@ -7,5 +7,7 @@ import { usePlayerStore } from '../../../src/offline/playerStore'
 // level มาจาก playerStore (local) ไม่ใช่ Supabase profile อีกต่อไป
 export default function TierDEntry() {
   const level = usePlayerStore(state => state.profile?.tierDSolo.level ?? 1)
-  return <DoorEntryTransition level={level} onFinish={() => router.replace('/game/tier-d/mode-select')} onHowToPlay={() => router.push('/(auth)/onboarding')} />
+  // ลุงเยาะเทสจริงแล้วขอเลือก Stack/Rise ตรงจากหน้า door เลย ไม่ต้องผ่าน mode-select อีกขั้น
+  // (mode-select.tsx ยังอยู่ — ใช้เป็นทางกลับ/Level Map จากในเกมได้เหมือนเดิม)
+  return <DoorEntryTransition level={level} onFinish={mode => router.replace(mode === 'stack' ? '/game/tier-d/stack' : '/game/tier-d')} onHowToPlay={() => router.push('/(auth)/onboarding')} />
 }
