@@ -17,7 +17,6 @@ import {
   swapHandCard,
   shuffleHandLocal,
   setDoublePileTarget,
-  activateFreeze,
   dealtHandIndexOf,
   revealCurrentGame,
   undoFoulRecovery,
@@ -25,7 +24,6 @@ import {
   commitCurrentGame,
   finishMatch,
   isTierDArrangementLegal,
-  TIER_D_ARRANGE_TIME_MS,
   type TierDSoloSession,
   type TierDSoloMatchOutcome,
 } from '../../../src/offline/tierDSoloLocalRuntime'
@@ -289,41 +287,8 @@ export default function TierDSolo() {
     setPhase('revealed')
   }
 
-  // Match Timer — จับเวลาจัดไพ่ฝั่ง client ล้วนๆ (ไม่มี server round-trip ต้องกันเหมือนของเดิมตอนออนไลน์
-  // ดูคอมเมนต์หัว tierDSoloLocalRuntime.ts) เก็บ deadline ไว้ใน ref กันเอฟเฟกต์รีสตาร์ททุกครั้งที่
-  // ผู้เล่นแค่สลับไพ่ (ซึ่งไม่ควรรีเซ็ตเวลา) — รีสตาร์ทจริงเฉพาะตอน phase เปลี่ยนเข้า 'arranging' ใหม่
-  // (Match/Level ใหม่ หรือกลับมาแก้ไพ่รอบที่สองจาก item "undo")
-  const arrangeDeadlineRef = useRef(Date.now() + TIER_D_ARRANGE_TIME_MS)
-  const phaseRef = useRef(phase)
-  phaseRef.current = phase
-  const handleReadyRef = useRef(handleReady)
-  handleReadyRef.current = handleReady
-  const [timeLeftMs, setTimeLeftMs] = useState(TIER_D_ARRANGE_TIME_MS)
-
-  useEffect(() => {
-    if (phase !== 'arranging') return
-    arrangeDeadlineRef.current = Date.now() + TIER_D_ARRANGE_TIME_MS
-    setTimeLeftMs(TIER_D_ARRANGE_TIME_MS)
-    const tickMs = 200
-    const interval = setInterval(() => {
-      if (phaseRef.current !== 'arranging') return
-      const frozenUntil = session.items.freezeExpiresAt ?? 0
-      const now = Date.now()
-      if (now < frozenUntil) { arrangeDeadlineRef.current += tickMs; return } // item "freeze" กำลังหยุดนาฬิกาอยู่
-      const left = arrangeDeadlineRef.current - now
-      setTimeLeftMs(Math.max(0, left))
-      if (left <= 0) {
-        // เคลียร์ interval นี้ทันทีแบบ synchronous ก่อนเรียก handleReady — กัน tick ถัดไปของ interval
-        // ตัวเดิม (ที่ยังไม่โดน cleanup เพราะ React ยัง re-render ตาม phase ใหม่ไม่ทัน) ยิงซ้ำด้วย
-        // closure เก่า (preReady ที่ capture ไว้ตอน render ก่อนหน้ายังเป็น true อยู่) จนเรียก
-        // submitArrangement ซ้ำสอง แล้ว engine throw 'locked after the first reveal' (เจอจริงตอนเทสบนมือถือ)
-        clearInterval(interval)
-        phaseRef.current = 'revealed'
-        handleReadyRef.current()
-      }
-    }, tickMs)
-    return () => clearInterval(interval)
-  }, [phase])
+  // ไม่มีเวลาจำกัดในการจัดไพ่แล้ว (มติลุงเยาะ 2026-12-05 — เทสจริงบนมือถือแล้วเร่งเกินจนอ่านไพ่ไม่ทัน)
+  // ผู้เล่นกดปุ่ม READY เองตอนพร้อมเท่านั้น ไม่มี auto-submit จาก timer อีกต่อไป
 
   const handleUndoFoul = () => {
     const { ok, reason } = useTierDItemLocal(session, 'undo')
@@ -362,14 +327,6 @@ export default function TierDSolo() {
     setDoublePicking(false)
     if (!ok) { Alert.alert('Double Pile unavailable', reason ?? 'No item in stock.'); return }
     setDoublePileTarget(session, pile)
-    setSession({ ...session })
-  }
-
-  const handleActivateFreeze = () => {
-    if (!preReady) return
-    const { ok, reason } = useTierDItemLocal(session, 'freeze')
-    if (!ok) { Alert.alert('Freeze unavailable', reason ?? 'No item in stock.'); return }
-    activateFreeze(session)
     setSession({ ...session })
   }
 
@@ -452,11 +409,6 @@ export default function TierDSolo() {
             isWeb={false}
             insetsTop={insets.top}
             opacity={1}
-            leftSlot={phase === 'arranging' ? (
-              <Text style={[styles.timerText, timeLeftMs <= 5000 && styles.timerTextUrgent]}>
-                {(session.items.freezeExpiresAt ?? 0) > Date.now() ? 'FROZEN' : `${Math.ceil(timeLeftMs / 1000)}s`}
-              </Text>
-            ) : undefined}
             rightSlot={(
               <Pressable accessibilityRole="button" accessibilityLabel="Exit Tier D Solo" onPress={handleExit}>
                 <Text style={styles.exitLink}>EXIT</Text>
@@ -477,7 +429,7 @@ export default function TierDSolo() {
               />
             ))}
             <View style={styles.mainArea}>
-              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} />
+              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} metrics={seatCardMetrics(opponents.length)} />
             </View>
           </View>
 
@@ -522,7 +474,6 @@ export default function TierDSolo() {
               onShuffle={handleShuffleHand}
               onToggleDoublePick={handleToggleDoublePick}
               onPickPile={handlePickDoublePile}
-              onFreeze={handleActivateFreeze}
             />
           )}
 
@@ -595,7 +546,7 @@ export default function TierDSolo() {
 // --- Pre-READY item rail: Swap/Shuffle/Double Pile (ไม่รวม Undo ที่อยู่ติด resultBanner ตอน revealed,
 // และไม่รวม auto_sort ที่ขัดกับมติ 2026-08-16 ห้ามเปิด Auto Sort กลับมา) item ทุกตัวใช้ได้ครั้งเดียวต่อ
 // Match (maxPerMatch:1 ของ unifiedTierRules.ts) — useTierDItemLocal เช็ค+หักสต็อกจริงให้แล้วที่ handler
-function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onShuffle, onToggleDoublePick, onPickPile, onFreeze }: {
+function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onShuffle, onToggleDoublePick, onPickPile }: {
   session: TierDSoloSession
   stock: Partial<Record<TierDItemKey, number>> | undefined
   swapArmed: boolean
@@ -604,18 +555,15 @@ function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onSh
   onShuffle: () => void
   onToggleDoublePick: () => void
   onPickPile: (pile: TierDGameNumber) => void
-  onFreeze: () => void
 }) {
   const usage = session.items.usage
   const swapUsed = (usage.swap ?? 0) > 0
   const shuffleUsed = (usage.shuffle ?? 0) > 0
   const doubleUsed = (usage.xX ?? 0) > 0
-  const freezeUsed = (usage.freeze ?? 0) > 0
   const doubleTarget = session.items.xX?.pile
   const swapDisabled = swapUsed || !stock?.swap
   const shuffleDisabled = shuffleUsed || !stock?.shuffle
   const doubleDisabled = doubleUsed || !stock?.double_pile
-  const freezeDisabled = freezeUsed || !stock?.freeze
   return (
     <View style={styles.itemRail}>
       <Pressable disabled={swapDisabled} onPress={onToggleSwap} style={[styles.itemButton, swapArmed && styles.itemButtonActive, swapDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Swap item">
@@ -626,9 +574,6 @@ function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onSh
       </Pressable>
       <Pressable disabled={doubleDisabled} onPress={onToggleDoublePick} style={[styles.itemButton, doublePicking && styles.itemButtonActive, doubleDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Double Pile item">
         <Text style={styles.itemButtonLabel}>{doubleTarget ? `G${doubleTarget} ×2` : 'DOUBLE'}{stock?.double_pile ? ` ×${stock.double_pile}` : ''}</Text>
-      </Pressable>
-      <Pressable disabled={freezeDisabled} onPress={onFreeze} style={[styles.itemButton, freezeDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Freeze item">
-        <Text style={styles.itemButtonLabel}>FREEZE{stock?.freeze ? ` ×${stock.freeze}` : ''}</Text>
       </Pressable>
       {swapArmed && <Text style={styles.itemHint}>Tap a card in your hand to swap it</Text>}
       {doublePicking && (
@@ -696,7 +641,11 @@ function PlayerHud({ score }: { score: number }) {
 }
 
 // --- Community piles (G1/G2/G3), shown face-up at all times ---
-function CommunityRow({ community, missions }: { community: TierDSoloSession['state']['communityPiles']; missions: Mission[] }) {
+// cardW/cardH มาจาก seatCardMetrics(opponents.length) เดียวกับที่ใช้วาดมือของ AI - ไพ่กองกลาง
+// ต้องอ่านง่ายเท่าไพ่ AI เสมอ (มติลุงเยาะ 2026-12-05 - เทสจริงแล้วไพ่กองกลางเดิม 32×46 เล็กเกินอ่านไม่ออก)
+function CommunityRow({ community, missions, metrics }: { community: TierDSoloSession['state']['communityPiles']; missions: Mission[]; metrics: { cardW: number; cardH: number } }) {
+  const cardStyle = { width: metrics.cardW, height: metrics.cardH }
+  const overlapStyle = { marginLeft: -Math.round(metrics.cardW * 0.34) }
   return (
     <View style={styles.communityRow}>
       {([1, 2, 3] as TierDGameNumber[]).map(game => {
@@ -715,7 +664,7 @@ function CommunityRow({ community, missions }: { community: TierDSoloSession['st
                 key={cardCode(card)}
                 source={CARD_IMG[cardCode(card)]}
                 resizeMode="contain"
-                style={[styles.communityCard, index > 0 && styles.communityCardOverlap]}
+                style={[cardStyle, index > 0 && overlapStyle]}
               />
             ))}
           </View>
@@ -813,8 +762,6 @@ const styles = StyleSheet.create({
   table: { flex: 1 },
   analysisOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 },
   exitLink: { color: GOLD, fontWeight: '800', fontSize: 11, letterSpacing: 0.5 },
-  timerText: { color: GREEN_HI, fontWeight: '900', fontSize: 13, fontVariant: ['tabular-nums'] },
-  timerTextUrgent: { color: RED },
   infoLine: { color: TEXT_FAINT, fontSize: 11, textAlign: 'center', marginTop: -2, marginBottom: 2 },
   sectionHint: { color: TEXT_DIM, fontSize: 13, marginBottom: 8, lineHeight: 18 },
   sectionTitle: { color: GOLD, fontSize: 18, fontWeight: '800', marginBottom: 10, textAlign: 'center' },
@@ -839,8 +786,6 @@ const styles = StyleSheet.create({
   missionBadge: { color: GREEN_HI, fontSize: 8, fontWeight: '800', marginBottom: 3, maxWidth: 76, textAlign: 'center' },
   missionBadgeNegative: { color: RED },
   communityCardsRow: { flexDirection: 'row' },
-  communityCard: { width: 32, height: 46 },
-  communityCardOverlap: { marginLeft: -11 },
 
   resultBanner: { color: TEXT, fontSize: 14, fontWeight: '700', textAlign: 'center', marginTop: 10 },
   missionResultBanner: { color: GOLD_ALT, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 2 },

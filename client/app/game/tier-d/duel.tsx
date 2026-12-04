@@ -26,14 +26,12 @@ import {
   swapHandCard,
   shuffleHandLocal,
   setDoublePileTarget,
-  activateFreeze,
   dealtHandIndexOf,
   revealCurrentGame,
   undoFoulRecovery,
   useTierDItemLocal,
   commitCurrentGame,
   isTierDArrangementLegal,
-  TIER_D_ARRANGE_TIME_MS,
   type TierDSoloMatchOutcome,
 } from '../../../src/offline/tierDSoloLocalRuntime'
 import { defaultTierDArrangement, tierDComboKinds, type TierDArrangement, type TierDGameNumber, type TierDGameResolution } from '../../../src/offline/engine/tierDSolo'
@@ -273,33 +271,8 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
     setPhase('revealed')
   }
 
-  const arrangeDeadlineRef = useRef(Date.now() + TIER_D_ARRANGE_TIME_MS)
-  const phaseRef = useRef(phase)
-  phaseRef.current = phase
-  const handleReadyRef = useRef(handleReady)
-  handleReadyRef.current = handleReady
-  const [timeLeftMs, setTimeLeftMs] = useState(TIER_D_ARRANGE_TIME_MS)
-
-  useEffect(() => {
-    if (phase !== 'arranging') return
-    arrangeDeadlineRef.current = Date.now() + TIER_D_ARRANGE_TIME_MS
-    setTimeLeftMs(TIER_D_ARRANGE_TIME_MS)
-    const tickMs = 200
-    const interval = setInterval(() => {
-      if (phaseRef.current !== 'arranging') return
-      const frozenUntil = session.items.freezeExpiresAt ?? 0
-      const now = Date.now()
-      if (now < frozenUntil) { arrangeDeadlineRef.current += tickMs; return }
-      const left = arrangeDeadlineRef.current - now
-      setTimeLeftMs(Math.max(0, left))
-      if (left <= 0) {
-        clearInterval(interval)
-        phaseRef.current = 'revealed'
-        handleReadyRef.current()
-      }
-    }, tickMs)
-    return () => clearInterval(interval)
-  }, [phase])
+  // ไม่มีเวลาจำกัดในการจัดไพ่แล้ว (มติลุงเยาะ 2026-12-05 — เทสจริงบนมือถือแล้วเร่งเกินจนอ่านไพ่ไม่ทัน)
+  // ผู้เล่นกดปุ่ม READY เองตอนพร้อมเท่านั้น ไม่มี auto-submit จาก timer อีกต่อไป
 
   const handleUndoFoul = () => {
     const { ok, reason } = useTierDItemLocal(session, 'undo')
@@ -338,14 +311,6 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
     setDoublePicking(false)
     if (!ok) { Alert.alert('Double Pile unavailable', reason ?? 'No item in stock.'); return }
     setDoublePileTarget(session, pile)
-    setSession({ ...session })
-  }
-
-  const handleActivateFreeze = () => {
-    if (!preReady) return
-    const { ok, reason } = useTierDItemLocal(session, 'freeze')
-    if (!ok) { Alert.alert('Freeze unavailable', reason ?? 'No item in stock.'); return }
-    activateFreeze(session)
     setSession({ ...session })
   }
 
@@ -444,11 +409,6 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
             isWeb={false}
             insetsTop={insetsTop}
             opacity={1}
-            leftSlot={phase === 'arranging' ? (
-              <Text style={[styles.timerText, timeLeftMs <= 5000 && styles.timerTextUrgent]}>
-                {(session.items.freezeExpiresAt ?? 0) > Date.now() ? 'FROZEN' : `${Math.ceil(timeLeftMs / 1000)}s`}
-              </Text>
-            ) : undefined}
             rightSlot={(
               <Pressable accessibilityRole="button" accessibilityLabel="Exit Rise Duel" onPress={handleExit}>
                 <Text style={styles.exitLink}>EXIT</Text>
@@ -470,7 +430,7 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
               />
             )}
             <View style={styles.mainArea}>
-              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} />
+              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} metrics={{ cardW: 50, cardH: 72 }} />
             </View>
           </View>
 
@@ -515,7 +475,6 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
               onShuffle={handleShuffleHand}
               onToggleDoublePick={handleToggleDoublePick}
               onPickPile={handlePickDoublePile}
-              onFreeze={handleActivateFreeze}
             />
           )}
 
@@ -615,7 +574,7 @@ function DuelQueueRow({ session }: { session: TierDDuelSession }) {
 }
 
 // --- Pre-READY item rail: เหมือน index.tsx ทุกจุด ---
-function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onShuffle, onToggleDoublePick, onPickPile, onFreeze }: {
+function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onShuffle, onToggleDoublePick, onPickPile }: {
   session: TierDDuelSession
   stock: Partial<Record<TierDItemKey, number>> | undefined
   swapArmed: boolean
@@ -624,18 +583,15 @@ function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onSh
   onShuffle: () => void
   onToggleDoublePick: () => void
   onPickPile: (pile: TierDGameNumber) => void
-  onFreeze: () => void
 }) {
   const usage = session.items.usage
   const swapUsed = (usage.swap ?? 0) > 0
   const shuffleUsed = (usage.shuffle ?? 0) > 0
   const doubleUsed = (usage.xX ?? 0) > 0
-  const freezeUsed = (usage.freeze ?? 0) > 0
   const doubleTarget = session.items.xX?.pile
   const swapDisabled = swapUsed || !stock?.swap
   const shuffleDisabled = shuffleUsed || !stock?.shuffle
   const doubleDisabled = doubleUsed || !stock?.double_pile
-  const freezeDisabled = freezeUsed || !stock?.freeze
   return (
     <View style={styles.itemRail}>
       <Pressable disabled={swapDisabled} onPress={onToggleSwap} style={[styles.itemButton, swapArmed && styles.itemButtonActive, swapDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Swap item">
@@ -646,9 +602,6 @@ function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onSh
       </Pressable>
       <Pressable disabled={doubleDisabled} onPress={onToggleDoublePick} style={[styles.itemButton, doublePicking && styles.itemButtonActive, doubleDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Double Pile item">
         <Text style={styles.itemButtonLabel}>{doubleTarget ? `G${doubleTarget} ×2` : 'DOUBLE'}{stock?.double_pile ? ` ×${stock.double_pile}` : ''}</Text>
-      </Pressable>
-      <Pressable disabled={freezeDisabled} onPress={onFreeze} style={[styles.itemButton, freezeDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Freeze item">
-        <Text style={styles.itemButtonLabel}>FREEZE{stock?.freeze ? ` ×${stock.freeze}` : ''}</Text>
       </Pressable>
       {swapArmed && <Text style={styles.itemHint}>Tap a card in your hand to swap it</Text>}
       {doublePicking && (
@@ -707,7 +660,11 @@ function PlayerHud({ score }: { score: number }) {
 }
 
 // --- Community piles (G1/G2/G3), shown face-up at all times ---
-function CommunityRow({ community, missions }: { community: TierDDuelSession['state']['communityPiles']; missions: Mission[] }) {
+// cardW/cardH = 50/72 เท่ากับไพ่มือ AI เดี่ยวของ Duel (BotSeat ด้านบน) - ไพ่กองกลางต้องอ่านง่าย
+// เท่าไพ่ AI เสมอ (มติลุงเยาะ 2026-12-05 - เทสจริงแล้วไพ่กองกลางเดิม 32×46 เล็กเกินอ่านไม่ออก)
+function CommunityRow({ community, missions, metrics }: { community: TierDDuelSession['state']['communityPiles']; missions: Mission[]; metrics: { cardW: number; cardH: number } }) {
+  const cardStyle = { width: metrics.cardW, height: metrics.cardH }
+  const overlapStyle = { marginLeft: -Math.round(metrics.cardW * 0.34) }
   return (
     <View style={styles.communityRow}>
       {([1, 2, 3] as TierDGameNumber[]).map(game => {
@@ -726,7 +683,7 @@ function CommunityRow({ community, missions }: { community: TierDDuelSession['st
                 key={cardCode(card)}
                 source={CARD_IMG[cardCode(card)]}
                 resizeMode="contain"
-                style={[styles.communityCard, index > 0 && styles.communityCardOverlap]}
+                style={[cardStyle, index > 0 && overlapStyle]}
               />
             ))}
           </View>
@@ -872,8 +829,6 @@ const styles = StyleSheet.create({
   analysisOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 },
   blockedWrap: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24 },
   exitLink: { color: GOLD, fontWeight: '800', fontSize: 11, letterSpacing: 0.5 },
-  timerText: { color: GREEN_HI, fontWeight: '900', fontSize: 13, fontVariant: ['tabular-nums'] },
-  timerTextUrgent: { color: RED },
   infoLine: { color: TEXT_FAINT, fontSize: 11, textAlign: 'center', marginTop: -2, marginBottom: 2 },
   sectionHint: { color: TEXT_DIM, fontSize: 13, marginBottom: 8, lineHeight: 18, textAlign: 'center' },
   sectionTitle: { color: GOLD, fontSize: 18, fontWeight: '800', marginBottom: 10, textAlign: 'center' },
@@ -903,8 +858,6 @@ const styles = StyleSheet.create({
   missionBadge: { color: GREEN_HI, fontSize: 8, fontWeight: '800', marginBottom: 3, maxWidth: 76, textAlign: 'center' },
   missionBadgeNegative: { color: RED },
   communityCardsRow: { flexDirection: 'row' },
-  communityCard: { width: 32, height: 46 },
-  communityCardOverlap: { marginLeft: -11 },
 
   resultBanner: { color: TEXT, fontSize: 14, fontWeight: '700', textAlign: 'center', marginTop: 10 },
   missionResultBanner: { color: GOLD_ALT, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 2 },
