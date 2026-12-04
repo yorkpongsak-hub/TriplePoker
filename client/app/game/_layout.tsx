@@ -17,7 +17,7 @@ const STANDARD_TABLE_PATHS = new Set([
 ])
 
 const TIER_D_LOCAL_PATHS = new Set([
-  '/game/tier-d', '/game/tier-d/entry', '/game/tier-d/mode-select', '/game/tier-d/stack', '/game/tier-d/level-map',
+  '/game/tier-d', '/game/tier-d/entry', '/game/tier-d/mode-select', '/game/tier-d/stack', '/game/tier-d/level-map', '/game/tier-d/duel',
 ])
 
 export default function GameLayout() {

@@ -20,6 +20,7 @@ import {
   submitTierDArrangement,
   submitTierDUndoArrangement,
   swapTierDHandCard,
+  shuffleTierDHand,
   resolveTierDGame,
   rollbackTierDGame,
   commitTierDCombo,
@@ -30,7 +31,6 @@ import {
   type TierDGameResolution,
 } from './engine/tierDSolo'
 import { isSharedArrangementFoul } from './engine/sharedCardRules'
-import { TIER_D_DUEL_MIN_LEVEL } from './engine/tierDRiseDuel'
 import { levelRewardSchedule, tierDLevelRewardPlan } from './engine/tierDRewards'
 import { resolveGameRules, itemPolicyError, newMatchItemState, domainItem, type MatchItemState } from './engine/unifiedTierRules'
 import { usePlayerStore, TIER_D_ITEM_KEYS, type TierDItemKey } from './playerStore'
@@ -48,6 +48,18 @@ export type TierDSoloSession = {
   items: MatchItemState
   committedThrough: number
   levelStartedAt: number
+}
+
+/** รูปร่างขั้นต่ำที่ฟังก์ชัน arrange/reveal/item ด้านล่างต้องการจริงๆ (state/currentGame/committedThrough/
+ * items) — TierDSoloSession เข้ากันได้อยู่แล้วโดยไม่ต้องแก้ไข tierDDuelLocalRuntime.ts's TierDDuelSession
+ * ก็มี field ชุดเดียวกันนี้ (field อื่นต่างกันไปตาม Duel เอง) เลยเรียกฟังก์ชันพวกนี้ซ้ำได้ตรงๆ ไม่ต้อง
+ * ก็อปโค้ด G1/G2/G3 arrange-reveal-commit ซ้ำสองชุด (Solo กับ Duel ใช้ loop เดียวกันเป๊ะ ต่างกันแค่ว่า
+ * จบแล้วไปไหนต่อ) */
+export interface TierDArrangeSession {
+  state: TierDLevelState
+  currentGame: TierDGameNumber
+  committedThrough: number
+  items: MatchItemState
 }
 
 function freshMatchState(level: number, random: () => number, comboBotId?: string): TierDLevelState {
@@ -100,34 +112,80 @@ export function clearTierDSoloPrefetch(): void {
   prefetchedSession = null
 }
 
-export function submitArrangement(session: TierDSoloSession, arrangement: TierDArrangement): void {
+export function submitArrangement(session: TierDArrangeSession, arrangement: TierDArrangement): void {
   submitTierDArrangement(session.state, TIER_D_SOLO_HUMAN_ID, arrangement)
 }
 
-export function submitUndoArrangement(session: TierDSoloSession, arrangement: TierDArrangement, unlockedFrom: TierDGameNumber): void {
+export function submitUndoArrangement(session: TierDArrangeSession, arrangement: TierDArrangement, unlockedFrom: TierDGameNumber): void {
   submitTierDUndoArrangement(session.state, TIER_D_SOLO_HUMAN_ID, arrangement, unlockedFrom)
 }
 
-export function swapHandCard(session: TierDSoloSession, cardIndex: number): void {
+export function swapHandCard(session: TierDArrangeSession, cardIndex: number): void {
   swapTierDHandCard(session.state, TIER_D_SOLO_HUMAN_ID, cardIndex)
 }
 
-export function revealCurrentGame(session: TierDSoloSession): TierDGameResolution {
-  return resolveTierDGame(session.state, session.currentGame)
+/** หา index ใน dealtHands (ลำดับแจกจริง) ของไพ่ใบที่กำลังโชว์อยู่ที่ตำแหน่งหนึ่งใน arrangement ของ UI —
+ * ต้องหาด้วย identity เพราะผู้เล่นอาจสลับไพ่ข้ามกองมาก่อนแล้ว ตำแหน่งใน arrangement จึงไม่ตรงกับ dealtHands */
+export function dealtHandIndexOf(session: TierDArrangeSession, card: { rank: string; suit: string }): number {
+  return session.state.dealtHands[TIER_D_SOLO_HUMAN_ID].findIndex((c) => c.rank === card.rank && c.suit === card.suit)
+}
+
+/** ยกไพ่ 11 ใบทั้งมือคืน drawPile แล้วจับใหม่ทั้งชุด (item "shuffle") — ก่อน READY เท่านั้น */
+export function shuffleHandLocal(session: TierDArrangeSession, random: () => number = Math.random): void {
+  shuffleTierDHand(session.state, TIER_D_SOLO_HUMAN_ID, random)
+}
+
+/** เลือกกองที่จะคูณคะแนน ×2 (item "double_pile" / xX ใน unifiedTierRules) — ต้องเลือกก่อน READY
+ * แล้วค่อยมีผลจริงตอน revealCurrentGame ของกองนั้นมาถึง */
+export function setDoublePileTarget(session: TierDArrangeSession, pile: TierDGameNumber): void {
+  session.items.xX = { effect: 'SCORE_MULTIPLIER', pile, multiplier: 2 }
+}
+
+export function revealCurrentGame(session: TierDArrangeSession): TierDGameResolution {
+  const doubled = session.items.xX
+  const options = doubled && doubled.pile === session.currentGame
+    ? { doubledSeatId: TIER_D_SOLO_HUMAN_ID, doubledPile: session.currentGame }
+    : undefined
+  const resolution = resolveTierDGame(session.state, session.currentGame, options)
+  // ล็อก item อื่นทั้งหมดไว้จนกว่าจะ Undo แก้ไข ถ้ากองนี้ (จาก Arrangement เดิม) กลายเป็นฟาวล์ —
+  // ดู itemPolicyError ของ unifiedTierRules.ts ที่บังคับว่า foulPendingRecovery เคลียร์ได้ด้วย Undo เท่านั้น
+  session.items.foulPendingRecovery = session.state.fouled[TIER_D_SOLO_HUMAN_ID] === true
+  return resolution
 }
 
 /** เช็ค G1 < G2 < G3 สดก่อน submitArrangement จริง — submitTierDArrangement() ของ engine
  * ไม่ throw เมื่อ order ผิด (แค่บันทึกเป็น foul เงียบๆ) จุดนี้ให้ UI เตือนผู้เล่นได้ก่อนล็อกไพ่จริง */
-export function isTierDArrangementLegal(session: TierDSoloSession, arrangement: TierDArrangement): boolean {
+export function isTierDArrangementLegal(session: TierDArrangeSession, arrangement: TierDArrangement): boolean {
   return !isSharedArrangementFoul(arrangement, session.state.communityPiles)
 }
 
-export function undoCurrentReveal(session: TierDSoloSession, scoreSnapshot: Record<string, number>): void {
+// ─── Match Timer (local-only — เดิมโดนตัดออกตอนพอร์ตออฟไลน์ เพราะไม่มี server round-trip ต้องกันไว้
+// แล้ว ของเวอร์ชันนี้จับเวลาฝั่ง client ล้วนๆ ให้ item "freeze" มีความหมาย) ───────────────────────
+/** เวลาที่ให้จัดไพ่ต่อ Match ก่อนระบบล็อก Arrangement ปัจจุบันให้อัตโนมัติ (ยังไม่ปรับจูนตาม League —
+ * รอ playtest จริงเหมือน willBid% ของ 9 Sentinels ดู CLAUDE.md pending #1) */
+export const TIER_D_ARRANGE_TIME_MS = 25_000
+export const TIER_D_FREEZE_DURATION_MS = 15_000
+
+/** ใช้ item "freeze" หยุดนาฬิกาจัดไพ่ไว้ชั่วคราว (ต้องใช้ก่อน READY เท่านั้นเหมือน item อื่น) */
+export function activateFreeze(session: TierDArrangeSession, durationMs: number = TIER_D_FREEZE_DURATION_MS): void {
+  session.items.freezeExpiresAt = Date.now() + durationMs
+}
+
+export function undoCurrentReveal(session: TierDArrangeSession, scoreSnapshot: Record<string, number>): void {
   rollbackTierDGame(session.state, session.currentGame, scoreSnapshot)
 }
 
-/** ปิด G ปัจจุบัน (รวม Combo/Super Combo) แล้วขยับไป G ถัดไป — คืน true ถ้ายังมี G เหลือใน Match นี้ */
-export function commitCurrentGame(session: TierDSoloSession, random: () => number = Math.random): boolean {
+/** ยกเลิกผลเปิดไพ่กองปัจจุบัน (ที่ยังไม่ Commit) แล้วปลดล็อกให้แก้ Arrangement ใหม่จากกองนี้เป็นต้นไป
+ * (item "undo") — เรียกหลัง revealCurrentGame เผยว่า Arrangement ฟาวล์แล้วอยากกลับไปจัดไพ่ใหม่ */
+export function undoFoulRecovery(session: TierDArrangeSession, scoreSnapshot: Record<string, number>): void {
+  undoCurrentReveal(session, scoreSnapshot)
+  session.items.foulPendingRecovery = false
+}
+
+/** ปิด G ปัจจุบัน (รวม Combo/Super Combo) แล้วขยับไป G ถัดไป — คืน true ถ้ายังมี G เหลือใน Match (Solo) หรือ
+ * Duel นี้ (เรียกจาก tierDDuelLocalRuntime.ts ซ้ำได้ตรงๆ — logic G1→G2→G3 เหมือนกันเป๊ะ ต่างกันแค่ว่าเมื่อ
+ * ครบ G3 แล้วจะไปทำอะไรต่อ ซึ่งเป็นหน้าที่ของ caller ไม่ใช่ของฟังก์ชันนี้) */
+export function commitCurrentGame(session: TierDArrangeSession, random: () => number = Math.random): boolean {
   if (session.committedThrough >= session.currentGame) return session.currentGame < 3
   session.committedThrough = session.currentGame
   commitTierDCombo(session.state, random, session.currentGame)
@@ -173,7 +231,7 @@ export function finishMatch(session: TierDSoloSession, random: () => number = Ma
   return completeLevel(session.state.level, playerWon, elapsedMs, playerScore, random)
 }
 
-function completeLevel(level: number, playerWon: boolean, elapsedMs: number, finalScore: number, random: () => number): TierDSoloMatchOutcome {
+export function completeLevel(level: number, playerWon: boolean, elapsedMs: number, finalScore: number, random: () => number): TierDSoloMatchOutcome {
   const store = usePlayerStore.getState()
   if (!store.profile) return { kind: 'level_complete', playerWon, rewardedItems: [], milestoneTokensGranted: 0, interstitialDue: false } // status!=='ok' — ไม่มี profile ให้เขียนลง ถือว่าจบ level แบบไม่มีผลข้างเคียงใดๆ
   const beforeSolo = store.profile.tierDSolo
@@ -191,11 +249,11 @@ function completeLevel(level: number, playerWon: boolean, elapsedMs: number, fin
   )
   store.setTierDSoloProgress({ currentWinStreak, bestWinStreak })
 
-  // Duel mode (level >= 1000) ยังไม่ได้พอร์ตเข้า offline runtime นี้เลย (ดูคอมเมนต์หัวไฟล์) — ส่ง
-  // TIER_D_DUEL_MIN_LEVEL-1 เป็น maxLevel กัน clearSoloLevel ไต่เกิน 999 จนกว่าจะพอร์ต Duel mode จริง
-  // (ของเดิมที่ล็อกเอาไว้ชั่วคราวเท่านั้น — Stack เรียก clearSoloLevel ด้วย maxLevel เดียวกันนี้เช่นกัน
-  // ที่ stackSoloLocalRuntime.ts's completeStackLevel() เพราะ level เป็น counter เดียวกัน)
-  if (playerWon) store.clearSoloLevel(level, 'D', TIER_D_DUEL_MIN_LEVEL - 1)
+  // Duel mode (level >= 1000) พอร์ตแล้วผ่าน tierDDuelLocalRuntime.ts — Rise เองไม่มี maxLevel อีก
+  // ต่อไปแล้ว (เพดาน 999 เดิมเป็นแค่ของชั่วคราวระหว่างพอร์ต) ส่วน Stack ยังคงคล่อง 999 เหมือนเดิม
+  // (stackSoloLocalRuntime.ts's completeStackLevel() ไม่แก้ — Stack ไม่มี Duel sub-mode ของตัวเอง
+  // ดู mode-select.tsx ที่ปิดปุ่ม PLAY STACK ไปแล้วตอน level>=1000 กันคนละ cap มาชนกัน)
+  if (playerWon) store.clearSoloLevel(level, 'D')
   else store.failSoloLevel()
 
   // Submit เฉพาะตอนทำสถิติใหม่จริงๆ (ไม่ใช่ทุกจบเลเวล) ขึ้น Play Games — ไม่มี tournament/reward
@@ -247,10 +305,12 @@ export function rollRewardItems(level: number, random: () => number): { item: Ti
 // ─── Item ────────────────────────────────────────────────────────────────
 // playerCount ใช้ 4 คงที่ (เพดานสูงสุดของ Tier D Solo) ได้จริง เพราะ itemCapabilities/
 // itemUsagePolicies ที่ resolveGameRules คืนมาไม่ได้แปรผันตามค่านี้เลย (ดู engine/unifiedTierRules.ts)
-const TIER_D_GAME_RULES = resolveGameRules({ tier: 'D', gameMode: 'SOLO', playerCount: 4 })
+export const TIER_D_GAME_RULES = resolveGameRules({ tier: 'D', gameMode: 'SOLO', playerCount: 4 })
 
-/** ใช้ item 1 ชิ้น — เช็คกฎการใช้งาน (unifiedTierRules) + สต็อกใน playerStore ก่อนหักจริง */
-export function useTierDItemLocal(session: TierDSoloSession, item: TierDItemKey): { ok: boolean; reason?: string } {
+/** ใช้ item 1 ชิ้น — เช็คกฎการใช้งาน (unifiedTierRules) + สต็อกใน playerStore ก่อนหักจริง
+ * รับแค่ { items } เฉยๆ (ไม่ใช่ TierDSoloSession เต็มตัว) ให้ tierDDuelLocalRuntime.ts's TierDDuelSession
+ * (ที่มี items: MatchItemState เหมือนกันแต่ field อื่นต่างกัน) เรียกใช้ฟังก์ชันเดียวกันนี้ได้ตรงๆ */
+export function useTierDItemLocal(session: { items: MatchItemState }, item: TierDItemKey): { ok: boolean; reason?: string } {
   const domain = domainItem(item)
   if (!domain) return { ok: false, reason: 'Unknown item.' }
   const policyError = itemPolicyError(TIER_D_GAME_RULES, session.items, domain)

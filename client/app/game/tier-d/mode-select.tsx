@@ -9,6 +9,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
 import { usePlayerStore } from '../../../src/offline/playerStore'
+import { TIER_D_DUEL_MIN_LEVEL } from '../../../src/offline/engine/tierDRiseDuel'
 
 const BG = '#0F2418'
 const PANEL = '#1C4830'
@@ -20,6 +21,9 @@ const BORDER = '#2A4A34'
 export default function TierDModeSelect() {
   const insets = useSafeAreaInsets()
   const level = usePlayerStore(state => state.profile?.tierDSolo.level ?? 1)
+  // Stack ไม่มี Duel sub-mode ของตัวเอง (clearSoloLevel ของมันล็อคเพดาน 999 ไว้เสมอ — ดู
+  // stackSoloLocalRuntime.ts) ปิดปุ่มไว้ตั้งแต่ level>=1000 กันเล่น Stack แล้วโดนดึง level ถอยหลัง
+  const duelActive = level >= TIER_D_DUEL_MIN_LEVEL
 
   return (
     <View style={[styles.root, { paddingTop: insets.top + 24, paddingBottom: insets.bottom + 24 }]}>
@@ -27,14 +31,29 @@ export default function TierDModeSelect() {
       <Text style={styles.title}>CHOOSE HOW TO CLEAR IT</Text>
       <Text style={styles.subtitle}>One level · two ways to clear it</Text>
 
-      <Pressable accessibilityRole="button" accessibilityLabel="Play Stack" onPress={() => router.replace('/game/tier-d/stack')} style={styles.card}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Play Stack"
+        disabled={duelActive}
+        onPress={() => router.replace('/game/tier-d/stack')}
+        style={[styles.card, duelActive && styles.cardDisabled]}
+      >
         <Text style={styles.cardTitle}>PLAY STACK</Text>
-        <Text style={styles.cardBody}>Clear a seeded layered board into poker hands.</Text>
+        <Text style={styles.cardBody}>
+          {duelActive ? 'Not available past Level 1000 - Rise continues as the Duel ladder.' : 'Clear a seeded layered board into poker hands.'}
+        </Text>
       </Pressable>
 
-      <Pressable accessibilityRole="button" accessibilityLabel="Play Rise" onPress={() => router.replace('/game/tier-d')} style={styles.card}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel="Play Rise"
+        onPress={() => router.replace(duelActive ? '/game/tier-d/duel' : '/game/tier-d')}
+        style={styles.card}
+      >
         <Text style={styles.cardTitle}>PLAY RISE</Text>
-        <Text style={styles.cardBody}>Arrange three piles against AI opponents. Climb the level ladder.</Text>
+        <Text style={styles.cardBody}>
+          {duelActive ? 'Challenge a 3-duel ladder with real token stakes.' : 'Arrange three piles against AI opponents. Climb the level ladder.'}
+        </Text>
       </Pressable>
 
       <Pressable accessibilityRole="button" accessibilityLabel="Level Map" onPress={() => router.push('/game/tier-d/level-map')} style={styles.mapCard}>
@@ -54,6 +73,7 @@ const styles = StyleSheet.create({
   title: { color: GOLD, fontSize: 22, fontWeight: '800', letterSpacing: 1, textAlign: 'center' },
   subtitle: { color: TEXT_DIM, fontSize: 13, textAlign: 'center', marginBottom: 8 },
   card: { backgroundColor: PANEL, borderRadius: 16, borderWidth: 1, borderColor: BORDER, padding: 20, gap: 8 },
+  cardDisabled: { opacity: 0.4 },
   cardTitle: { color: GOLD, fontSize: 18, fontWeight: '800', letterSpacing: 1 },
   cardBody: { color: TEXT, fontSize: 13, lineHeight: 18 },
   mapCard: { alignItems: 'center', paddingVertical: 14, borderRadius: 12, borderWidth: 1, borderColor: BORDER },

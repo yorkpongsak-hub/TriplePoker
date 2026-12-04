@@ -1,34 +1,91 @@
 // app/game/tier-d/index.tsx
 // Tier D Solo - ออฟไลน์ล้วน เรียก tierDSoloLocalRuntime ตรงๆ ไม่มี socket/Supabase แล้ว
-// MVP รอบนี้ (Step 3 ของแผนพอร์ต Tier D Solo offline): ไม่มี item-use UI, ไม่มี countdown timer,
-// ไม่มี Duel sub-mode / mini-tournament / leaderboard / royal-flush broadcast - เก็บไว้ทำทีหลัง
-// ตามมติที่ตัดสินใจไว้ก่อนเริ่มงานนี้
+// โต๊ะเฟลต์หน้าเดียวแบบ Tier C (มติลุงเยาะ 2026-12-04: "🅰️ ใช้ component ชุดเดิมของ Tier C")
+// รียูส SharedGameTableSurface/PlayerHandView/BossHandRow/GameTopBar/GameActionButton ของ Tier C ตรงๆ
+// state/handler ทุกตัวด้านล่างเหมือนเดิมทั้งหมด เปลี่ยนแค่ชั้น JSX/style
 
-import React, { useEffect, useState } from 'react'
-import { InteractionManager, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
+import React, { useEffect, useRef, useState } from 'react'
+import { Alert, Image, InteractionManager, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
-import Card, { type Suit as UiSuit, type Value as UiValue } from '../../../src/components/game/Card'
 import {
   TIER_D_SOLO_HUMAN_ID,
   startTierDSoloLevel,
   prefetchTierDSoloLevel,
   submitArrangement,
+  submitUndoArrangement,
+  swapHandCard,
+  shuffleHandLocal,
+  setDoublePileTarget,
+  activateFreeze,
+  dealtHandIndexOf,
   revealCurrentGame,
+  undoFoulRecovery,
+  useTierDItemLocal,
   commitCurrentGame,
   finishMatch,
   isTierDArrangementLegal,
+  TIER_D_ARRANGE_TIME_MS,
   type TierDSoloSession,
   type TierDSoloMatchOutcome,
 } from '../../../src/offline/tierDSoloLocalRuntime'
-import { defaultTierDArrangement, type TierDArrangement, type TierDGameNumber, type TierDGameResolution } from '../../../src/offline/engine/tierDSolo'
-import type { Card as EngineCard, Suit as EngineSuit, Rank as EngineRank } from '../../../src/offline/engine/deck'
+import { defaultTierDArrangement, tierDComboKinds, type TierDArrangement, type TierDGameNumber, type TierDGameResolution } from '../../../src/offline/engine/tierDSolo'
+import type { Card as EngineCard } from '../../../src/offline/engine/deck'
+import type { Mission } from '../../../src/offline/engine/leagueGameplay'
 import { usePlayerStore, type TierDItemKey } from '../../../src/offline/playerStore'
 import { adProvider } from '../../../src/ads/adProvider'
 import SoloLevelRewardSummary from '../../../src/components/game/SoloLevelRewardSummary'
+import GameTopBar from '../../../src/components/game/GameTopBar'
+import { SharedGameTableFrame, SharedGameTableSurface } from '../../../src/components/game/SharedGameTable'
+import PlayerHandView, { type HandCardData } from '../../../src/components/game/PlayerHandView'
+import BossHandRow from '../../../src/components/game/BossHandRow'
+import { GameActionButton } from '../../../src/components/ui/GameActionButton'
+import { CARD_IMG } from '../../../src/components/game/cardAssets'
+import AvatarFrame from '../../../src/components/game/AvatarFrame'
+import { AvatarDisplay, PRESET_AVATARS } from '../../../src/components/profile/AvatarPicker'
+import MissionRail, { type MissionRailState } from '../../../src/components/game/MissionRail'
+import ComboCardBurst from '../../../src/components/vfx/ComboCardBurst'
+import UserMissionBurst from '../../../src/components/vfx/UserMissionBurst'
+import TripleSweepArc from '../../../src/components/vfx/TripleSweepArc'
+import WinStreakSun from '../../../src/components/vfx/WinStreakSun'
+
+const TABLE_BG = require('../../../assets/images/table_default.png')
+
+// ต้นแบบขนาดไพ่/ตำแหน่งที่นั่ง AI มาจากหน้าออนไลน์เดิมของ Rise ก่อน port offline (มติลุงเยาะ
+// 2026-12-04 "🅱️ Full System - คืนทั้งหมด" — ปรับจนลงตัวแล้วตอนออนไลน์ ห้ามคิดเลขใหม่เอง)
+// เดี่ยว=50/72/-35, 2 ตัว=38/54/-29, 3 ตัว=32/46/-26 ดู TierDBotSeat ของ d69b802~1:tier-d/index.tsx
+const TIER_D_BOT_AVATAR_KEYS = ['avatar_vip_01', 'avatar_vip_02', 'avatar_vip_03', 'avatar_vip_04', 'avatar_vip_05', 'avatar_vip_06', 'avatar_vip_07', 'avatar_vip_08', 'avatar_vip_09'] as const
+const TIER_D_BOSS_AVATARS: Record<string, any> = {
+  AI_REAPER: require('../../../assets/bosses/boss_reaper_avatar.png'),
+  AI_CRAG: require('../../../assets/bosses/boss_crag_avatar.png'),
+  AI_CORTEX: require('../../../assets/bosses/boss_cortex_avatar.png'),
+  AI_CIPHER: require('../../../assets/bosses/boss_cipher_avatar.png'),
+  MONARCH: require('../../../assets/bosses/boss_Monarch_avatar.png'),
+  SOREN: require('../../../assets/bosses/boss_soren_avatar.png'),
+}
+// seat.bot.id มี suffix เสมอ (`${baseId}_tier_d_${level}_${index+1}` — ดู engine/tierDSolo.ts) เลย match
+// ด้วย startsWith แทนเทียบตรงๆ — base id ทั้ง 6 ตัวไม่มีใครเป็น prefix ของกันเอง ใช้ปลอดภัย
+function bossAvatarSource(botId: string): any | undefined {
+  const key = Object.keys(TIER_D_BOSS_AVATARS).find(prefix => botId.startsWith(prefix))
+  return key ? TIER_D_BOSS_AVATARS[key] : undefined
+}
+function hashedPresetKey(id: string): string {
+  let hash = 0
+  for (let index = 0; index < id.length; index++) hash = (hash * 31 + id.charCodeAt(index)) | 0
+  return TIER_D_BOT_AVATAR_KEYS[Math.abs(hash) % TIER_D_BOT_AVATAR_KEYS.length]
+}
+function SeatAvatar({ botId }: { botId: string }) {
+  const bossSource = bossAvatarSource(botId)
+  return (
+    <AvatarFrame size={30}>
+      {bossSource
+        ? <Image source={bossSource} style={{ width: 30, height: 30, borderRadius: 15 }} resizeMode="cover" />
+        : <AvatarDisplay config={{ type: 'preset', presetKey: hashedPresetKey(botId), frameKey: 'default' }} size={30} showFrame={false} />}
+    </AvatarFrame>
+  )
+}
 
 // --- Theme (WebsiteTheme_Spec_v1_0) ---
-const BG = '#0F2418'
 const BG_ALT = '#163A25'
 const PANEL = '#1C4830'
 const GOLD = '#FFD76A'
@@ -45,23 +102,61 @@ type PileKey = 'pile1' | 'pile2' | 'pile3'
 
 const pileKeyFor = (pile: TierDGameNumber): PileKey => `pile${pile}` as PileKey
 
-// Engine Card -> Card.tsx prop adapter (naming convention ไม่ตรงกัน: ไพ่ engine ใช้
-// 'spades'/'J' พหูพจน์+ตัวใหญ่ ส่วน Card.tsx ใช้ 'spade'/'j' เอกพจน์+ตัวเล็ก)
-const SUIT_MAP: Record<EngineSuit, UiSuit> = { spades: 'spade', hearts: 'heart', diamonds: 'diamond', clubs: 'club' }
-const VALUE_MAP: Record<EngineRank, UiValue> = {
-  '2': '2', '3': '3', '4': '4', '5': '5', '6': '6', '7': '7', '8': '8', '9': '9', '10': '10',
-  J: 'j', Q: 'q', K: 'k', A: 'a',
-}
-const cardKey = (card: EngineCard) => `${card.rank}${card.suit}`
-
-function EngineCardFace({ card, selected, winner, width = 46, height = 66, onPress }: { card: EngineCard; selected?: boolean; winner?: boolean; width?: number; height?: number; onPress?: () => void }) {
-  const ui = <Card variant="face" suit={SUIT_MAP[card.suit]} value={VALUE_MAP[card.rank]} width={width} height={height} selected={selected} winner={winner} />
-  if (!onPress) return ui
-  return <Pressable accessibilityRole="button" accessibilityLabel={`${card.rank} of ${card.suit}`} onPress={onPress}>{ui}</Pressable>
-}
+// Engine Card -> รหัสที่ CARD_IMG ใช้ (ตัวเล็ก + ตัวอักษรเดี่ยวของดอก เช่น 'as', '10h', 'kc')
+const SUIT_CODE: Record<EngineCard['suit'], string> = { spades: 's', hearts: 'h', diamonds: 'd', clubs: 'c' }
+const cardCode = (card: EngineCard) => `${card.rank.toLowerCase()}${SUIT_CODE[card.suit]}`
+const toHandCards = (cards: EngineCard[]): HandCardData[] => cards.map(card => ({ id: cardCode(card), key: cardCode(card) }))
 
 function handRankLabel(rank: string): string {
   return rank.split('_').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ')
+}
+
+// Mission ปรากฏตั้งแต่ Silver League (level 51+) — negative mission คือ "กับดัก" เสียแต้มถ้าทำถึง rank
+// นั้นหรือสูงกว่า (ดู missionResult ใน leagueGameplay.ts), ปกติคือ "ภารกิจ" ได้แต้มถ้าทำได้ rank ตรงเป้า
+function missionLabel(mission?: Mission): string | null {
+  if (!mission) return null
+  const rank = mission.rank.replaceAll('_', ' ').toUpperCase()
+  return mission.negative ? `AVOID ${rank}+ (${mission.penalty})` : `NEED ${rank}`
+}
+
+// แสดงผล Mission ของ "ผู้เล่นเท่านั้น" ตอนเปิดไพ่กองนั้น (missionScores/missionPenalties คำนวณ
+// ไว้แล้วใน resolveTierDGame — ไม่ต้องคิดซ้ำที่นี่)
+function missionResultLabel(resolution: TierDGameResolution): string | null {
+  const score = resolution.missionScores[TIER_D_SOLO_HUMAN_ID] ?? 0
+  const penalty = resolution.missionPenalties[TIER_D_SOLO_HUMAN_ID] ?? 0
+  if (score === 0 && penalty === 0) return null
+  if (penalty < 0) return `Mission trap sprung ${penalty} pts`
+  return `Mission complete +${score} pts`
+}
+
+// สร้าง MissionRailState ให้ component ล้วนๆ (component เองไม่คำนวณคะแนน/ผลภารกิจเอง — ดูคอมเมนต์
+// หัว MissionRail.tsx) อ่านจาก session.state.gameResults ที่ resolveTierDGame() ดัน entry เข้าไปทันที
+// ตอนเปิดไพ่กองนั้น (ก่อน Commit) — กองล่าสุดที่ยังอยู่ใน phase 'revealed' จึงถือเป็น "provisional"
+// (ย้อนกลับได้ด้วย item "undo") ส่วนกองก่อนหน้าที่ผ่าน Commit ไปแล้วถือเป็นผลสุดท้าย
+function buildMissionRailState(session: TierDSoloSession, phase: Phase, resolution: TierDGameResolution | null): MissionRailState | undefined {
+  const missions = session.state.missions
+  if (missions.length === 0) return undefined
+  const items = missions.map(mission => {
+    const label = missionLabel(mission) ?? ''
+    const negative = mission.negative ?? false
+    const result = session.state.gameResults.find(entry => entry.game === mission.pile)
+    if (!result) return { pile: mission.pile, status: 'pending', provisional: false, negative, label }
+    const score = result.missionScores[TIER_D_SOLO_HUMAN_ID] ?? 0
+    const penalty = result.missionPenalties[TIER_D_SOLO_HUMAN_ID] ?? 0
+    const status = negative ? (penalty < 0 ? 'failed' : 'success') : (score > 0 ? 'success' : 'failed')
+    const provisional = phase === 'revealed' && resolution?.game === mission.pile
+    return { pile: mission.pile, status, provisional, negative, label }
+  })
+  const failed = items.some(item => item.status === 'failed')
+  const allResolved = items.every(item => item.status !== 'pending')
+  return {
+    missions: items,
+    title: missions.length === 1 ? `MISSION G${missions[0].pile}` : `${missions.length} MISSIONS`,
+    detail: allResolved ? (failed ? 'Mission failed' : 'Mission clear') : 'In progress',
+    failed,
+    risk: missions.some(mission => mission.negative),
+    intro: missions.map(mission => missionLabel(mission)).filter((text): text is string => !!text).join(' · '),
+  }
 }
 
 function seatLabel(session: TierDSoloSession, seatId: string): string {
@@ -80,6 +175,16 @@ function freshSessionState(session: TierDSoloSession) {
   }
 }
 
+// บอทจัดไพ่ทั้ง 11 ใบไว้ตั้งแต่ต้น Level (ดู createTierDLevel) — ที่ยังไม่ "รู้" คือฝั่งผู้เล่นเท่านั้น
+// เปิดเผยทีละกองตามจำนวนเกมที่ตัดสินไปแล้ว (gameResults.length) ให้ดูมาเดาสายไพ่ที่เหลือได้เหมือน Tier บน
+function botRevealedCodes(session: TierDSoloSession, seatId: string): string[] {
+  const arrangement = session.state.arrangements[seatId]
+  if (!arrangement) return []
+  const resolvedGames = session.state.gameResults.length
+  const piles: EngineCard[][] = [arrangement.pile1, arrangement.pile2, arrangement.pile3]
+  return piles.flatMap((pile, index) => (index < resolvedGames ? pile.map(cardCode) : pile.map(() => '')))
+}
+
 export default function TierDSolo() {
   const insets = useSafeAreaInsets()
   // lazy initializer — startTierDSoloLevel() สับไพ่ + ให้ AI ค้นหาจัดไพ่ (ใช้ search budget หลักพัน
@@ -91,8 +196,24 @@ export default function TierDSolo() {
   const [resolution, setResolution] = useState<TierDGameResolution | null>(null)
   const [matchSummary, setMatchSummary] = useState<{ matchNumber: 1 | 2 | 3; scores: Record<string, number>; pendingSession: TierDSoloSession } | null>(null)
   const [levelOutcome, setLevelOutcome] = useState<TierDSoloMatchOutcome | null>(null)
+  // item: Swap รอ "จิ้มการ์ดใบถัดไปในมือ" ก่อนถึงจะใช้จริง — true ระหว่างรอผู้เล่นเลือกใบ
+  const [swapArmed, setSwapArmed] = useState(false)
+  // item: Double Pile ต้องเลือกว่า G ไหน (1/2/3) ก่อนจะหักสต็อกจริง — true ระหว่างโชว์ตัวเลือก G1/G2/G3
+  const [doublePicking, setDoublePicking] = useState(false)
+  // คะแนนก่อนเปิดไพ่กองปัจจุบัน เก็บไว้ให้ item "undo" ย้อนกลับได้ตรงค่าเดิม (ดู undoFoulRecovery)
+  const preRevealScoresRef = useRef<Record<string, number>>({})
+  const itemStock = usePlayerStore(state => state.profile?.tierDSolo.items)
+  // VFX แบบ full-screen ที่ self-dismiss เอง (ComboCardBurst/WinStreakSun ไม่มี prop บอก "เสร็จ" แบบ
+  // sync — ตัวมันจัดการ opacity/visible ภายในหมดแล้ว ฝั่งนี้แค่เก็บ eventKey ไว้ให้มัน retrigger ตอนมี
+  // รอบใหม่) TripleSweepArc/WinStreakSun มี onFinish ให้เคลียร์ state คืน
+  const [comboBurst, setComboBurst] = useState<{ eventKey: string; kind: 'COMBO' | 'SUPER_COMBO' | 'YOU_WIN'; bonus: number } | null>(null)
+  const [tripleSweep, setTripleSweep] = useState<{ scores: { game: TierDGameNumber; points: number }[] } | null>(null)
+  const [winStreakCount, setWinStreakCount] = useState<number | null>(null)
 
   const legal = isTierDArrangementLegal(session, arrangement)
+  // Swap/Shuffle/Double Pile แก้ dealtHands/เลือกกองก่อน READY เท่านั้น — พอ submit ไปแล้ว (รวมตอนกลับมา
+  // จัดใหม่ของ item "undo") ก็ใช้ซ้ำไม่ได้ ของเดิมที่เลือกไว้ (เช่น Double Pile) ยังมีผลอยู่เหมือนเดิม
+  const preReady = !session.state.arrangements[TIER_D_SOLO_HUMAN_ID]
 
   // พอเข้าหน้าผลเลเวล ยิง prefetch รอบถัดไปไว้เบื้องหลัง (level ใน store ถูกอัปเดตแล้วตั้งแต่
   // finishMatch เรียบร้อย) กันกดปุ่มเล่นต่อแล้วหน้าจอค้างจาก AI arrangement search สดกลางทาง
@@ -115,8 +236,28 @@ export default function TierDSolo() {
 
   const handleCardTap = (pile: TierDGameNumber, index: number) => {
     if (phase !== 'arranging') return
+    // ระหว่างกลับมาจัดไพ่ใหม่ด้วย item "undo" กองที่ Commit ไปแล้วก่อนหน้าแก้ไม่ได้อีก (engine เองก็เช็ค
+    // ซ้ำใน submitTierDUndoArrangement — กันตั้งแต่ชั้น UI ไม่ให้ throw ตอนกด READY)
+    if (pile < session.currentGame) return
+    if (swapArmed) {
+      const card = arrangement[pileKeyFor(pile)][index]
+      const { ok, reason } = useTierDItemLocal(session, 'swap')
+      if (!ok) { setSwapArmed(false); Alert.alert('Swap unavailable', reason ?? 'No item in stock.'); return }
+      const dealtIndex = dealtHandIndexOf(session, card)
+      swapHandCard(session, dealtIndex)
+      const drawn = session.state.dealtHands[TIER_D_SOLO_HUMAN_ID][dealtIndex]
+      setArrangement(prev => {
+        const next = cloneArrangement(prev)
+        next[pileKeyFor(pile)][index] = drawn
+        return next
+      })
+      setSwapArmed(false)
+      setSelected(null)
+      return
+    }
     if (!selected) { setSelected({ pile, index }); return }
     if (selected.pile === pile && selected.index === index) { setSelected(null); return }
+    if (selected.pile < session.currentGame) { setSelected(null); return }
     setArrangement(prev => {
       const next = cloneArrangement(prev)
       const from = next[pileKeyFor(selected.pile)]
@@ -129,11 +270,105 @@ export default function TierDSolo() {
     setSelected(null)
   }
 
+  // Triple Sweep (ชนะทั้ง 3 กอง) โผล่ได้ที่กอง G3 เท่านั้น (ดู resolveTierDGame) — ตอนนั้น
+  // gameResults มีครบ 3 entry แล้ว (push ทันทีตอนเปิดไพ่ ไม่ต้องรอ Commit) ใช้ตรงๆ เป็น scores ของ Arc ได้
+  const maybeTriggerTripleSweep = (result: TierDGameResolution) => {
+    if (!result.bonusPoints) return
+    setTripleSweep({ scores: session.state.gameResults.map(entry => ({ game: entry.game, points: entry.points })) })
+  }
+
   const handleReady = () => {
-    submitArrangement(session, arrangement)
+    if (preReady) submitArrangement(session, arrangement)
+    else submitUndoArrangement(session, arrangement, session.currentGame)
+    preRevealScoresRef.current = { ...session.state.scores }
     const result = revealCurrentGame(session)
     setResolution(result)
+    maybeTriggerTripleSweep(result)
     setPhase('revealed')
+  }
+
+  // Match Timer — จับเวลาจัดไพ่ฝั่ง client ล้วนๆ (ไม่มี server round-trip ต้องกันเหมือนของเดิมตอนออนไลน์
+  // ดูคอมเมนต์หัว tierDSoloLocalRuntime.ts) เก็บ deadline ไว้ใน ref กันเอฟเฟกต์รีสตาร์ททุกครั้งที่
+  // ผู้เล่นแค่สลับไพ่ (ซึ่งไม่ควรรีเซ็ตเวลา) — รีสตาร์ทจริงเฉพาะตอน phase เปลี่ยนเข้า 'arranging' ใหม่
+  // (Match/Level ใหม่ หรือกลับมาแก้ไพ่รอบที่สองจาก item "undo")
+  const arrangeDeadlineRef = useRef(Date.now() + TIER_D_ARRANGE_TIME_MS)
+  const phaseRef = useRef(phase)
+  phaseRef.current = phase
+  const handleReadyRef = useRef(handleReady)
+  handleReadyRef.current = handleReady
+  const [timeLeftMs, setTimeLeftMs] = useState(TIER_D_ARRANGE_TIME_MS)
+
+  useEffect(() => {
+    if (phase !== 'arranging') return
+    arrangeDeadlineRef.current = Date.now() + TIER_D_ARRANGE_TIME_MS
+    setTimeLeftMs(TIER_D_ARRANGE_TIME_MS)
+    const tickMs = 200
+    const interval = setInterval(() => {
+      if (phaseRef.current !== 'arranging') return
+      const frozenUntil = session.items.freezeExpiresAt ?? 0
+      const now = Date.now()
+      if (now < frozenUntil) { arrangeDeadlineRef.current += tickMs; return } // item "freeze" กำลังหยุดนาฬิกาอยู่
+      const left = arrangeDeadlineRef.current - now
+      setTimeLeftMs(Math.max(0, left))
+      if (left <= 0) {
+        // เคลียร์ interval นี้ทันทีแบบ synchronous ก่อนเรียก handleReady — กัน tick ถัดไปของ interval
+        // ตัวเดิม (ที่ยังไม่โดน cleanup เพราะ React ยัง re-render ตาม phase ใหม่ไม่ทัน) ยิงซ้ำด้วย
+        // closure เก่า (preReady ที่ capture ไว้ตอน render ก่อนหน้ายังเป็น true อยู่) จนเรียก
+        // submitArrangement ซ้ำสอง แล้ว engine throw 'locked after the first reveal' (เจอจริงตอนเทสบนมือถือ)
+        clearInterval(interval)
+        phaseRef.current = 'revealed'
+        handleReadyRef.current()
+      }
+    }, tickMs)
+    return () => clearInterval(interval)
+  }, [phase])
+
+  const handleUndoFoul = () => {
+    const { ok, reason } = useTierDItemLocal(session, 'undo')
+    if (!ok) { Alert.alert('Undo unavailable', reason ?? 'No item in stock.'); return }
+    undoFoulRecovery(session, preRevealScoresRef.current)
+    setSession({ ...session })
+    setSelected(null)
+    setResolution(null)
+    setPhase('arranging')
+  }
+
+  const handleToggleSwap = () => {
+    if (!preReady) return
+    setDoublePicking(false)
+    setSwapArmed(prev => !prev)
+  }
+
+  const handleShuffleHand = () => {
+    if (!preReady) return
+    const { ok, reason } = useTierDItemLocal(session, 'shuffle')
+    if (!ok) { Alert.alert('Shuffle unavailable', reason ?? 'No item in stock.'); return }
+    shuffleHandLocal(session)
+    setArrangement(defaultTierDArrangement(session.state.dealtHands[TIER_D_SOLO_HUMAN_ID]))
+    setSelected(null)
+    setSwapArmed(false)
+  }
+
+  const handleToggleDoublePick = () => {
+    if (!preReady) return
+    setSwapArmed(false)
+    setDoublePicking(prev => !prev)
+  }
+
+  const handlePickDoublePile = (pile: TierDGameNumber) => {
+    const { ok, reason } = useTierDItemLocal(session, 'double_pile')
+    setDoublePicking(false)
+    if (!ok) { Alert.alert('Double Pile unavailable', reason ?? 'No item in stock.'); return }
+    setDoublePileTarget(session, pile)
+    setSession({ ...session })
+  }
+
+  const handleActivateFreeze = () => {
+    if (!preReady) return
+    const { ok, reason } = useTierDItemLocal(session, 'freeze')
+    if (!ok) { Alert.alert('Freeze unavailable', reason ?? 'No item in stock.'); return }
+    activateFreeze(session)
+    setSession({ ...session })
   }
 
   const handleContinue = () => {
@@ -141,10 +376,26 @@ export default function TierDSolo() {
     if (hasMoreGames) {
       const result = revealCurrentGame(session)
       setResolution(result)
+      maybeTriggerTripleSweep(result)
       setSession({ ...session })
       return
     }
+    // ถึงจุดนี้ G3 ถูก Commit แล้ว (commitCurrentGame คืน false) — commitTierDCombo คำนวณ Combo/Super
+    // Combo/Mission streak เสร็จแล้วจริงภายใน session.state อ่านตรงนี้ก่อนเรียก finishMatch() เผื่อ
+    // Match 1-2 ที่ finishMatch สร้าง session.state ของ Match ถัดไปใหม่ทั้งก้อนทับของเดิม
+    const comboTotal = (session.state.comboBonuses?.[TIER_D_SOLO_HUMAN_ID] ?? 0) + (session.state.missionStreakBonusAward ?? 0)
+    const comboKind = tierDComboKinds(session.state)[TIER_D_SOLO_HUMAN_ID]
+    const matchKeyPart = `L${session.state.level}-M${session.matchNumber}`
     const outcome = finishMatch(session)
+    if (outcome.kind === 'level_complete' && outcome.playerWon) {
+      // ชนะ Level: ถ้ามี win streak ที่น่าฉลอง (เกณฑ์เดียวกับของเดิม - ต่อเนื่อง 3 เกมขึ้นไป) โชว์
+      // WinStreakSun แทน YOU_WIN ธรรมดา (ทั้งคู่เป็น full-screen overlay โชว์ซ้อนกันไม่ได้)
+      const streak = usePlayerStore.getState().profile?.tierDSolo.currentWinStreak ?? 0
+      if (streak >= 3) setWinStreakCount(streak)
+      else setComboBurst({ eventKey: `${matchKeyPart}-win`, kind: 'YOU_WIN', bonus: 0 })
+    } else if (comboTotal > 0) {
+      setComboBurst({ eventKey: `${matchKeyPart}-combo`, kind: comboKind === 'SUPER_COMBO' ? 'SUPER_COMBO' : 'COMBO', bonus: comboTotal })
+    }
     if (outcome.kind === 'next_match') {
       setMatchSummary({ matchNumber: session.matchNumber, scores: { ...session.cumulativeScores }, pendingSession: outcome.session })
       setPhase('matchSummary')
@@ -162,6 +413,8 @@ export default function TierDSolo() {
     setSelected(null)
     setResolution(null)
     setMatchSummary(null)
+    setSwapArmed(false)
+    setDoublePicking(false)
     setPhase('arranging')
   }
 
@@ -173,164 +426,338 @@ export default function TierDSolo() {
     setSelected(null)
     setResolution(null)
     setLevelOutcome(null)
+    setSwapArmed(false)
+    setDoublePicking(false)
     setPhase('arranging')
   }
 
-  return (
-    <View style={[styles.root, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 12 }]}>
-      <View style={styles.header}>
-        <Pressable accessibilityRole="button" accessibilityLabel="Exit Tier D Solo" onPress={handleExit} style={styles.exitButton}>
-          <Text style={styles.exitButtonText}>Exit</Text>
-        </Pressable>
-        <Text style={styles.headerTitle}>LEVEL {session.state.level}</Text>
-        <Text style={styles.headerSub}>Match {session.matchNumber} / 3</Text>
-      </View>
-
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.scrollContent}>
-        {phase === 'arranging' && (
-          <ArrangingView
-            session={session}
-            arrangement={arrangement}
-            selected={selected}
-            legal={legal}
-            onCardTap={handleCardTap}
-            onReady={handleReady}
-          />
-        )}
-
-        {phase === 'revealed' && resolution && (
-          <RevealedView session={session} resolution={resolution} onContinue={handleContinue} />
-        )}
-
-        {phase === 'matchSummary' && matchSummary && (
-          <MatchSummaryView session={session} matchNumber={matchSummary.matchNumber} scores={matchSummary.scores} onContinue={handleContinueToNextMatch} />
-        )}
-
-        {phase === 'levelComplete' && levelOutcome && levelOutcome.kind === 'level_complete' && (
-          <LevelCompleteView level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleLevelCompleteExit} />
-        )}
-      </ScrollView>
-    </View>
-  )
-}
-
-// --- Arranging phase ---
-function ArrangingView({ session, arrangement, selected, legal, onCardTap, onReady }: {
-  session: TierDSoloSession
-  arrangement: TierDArrangement
-  selected: { pile: TierDGameNumber; index: number } | null
-  legal: boolean
-  onCardTap: (pile: TierDGameNumber, index: number) => void
-  onReady: () => void
-}) {
   const opponents = session.state.seats.filter(seat => seat.isBot)
+  const headerRound = phase === 'revealed' && resolution ? resolution.game : Math.min(3, session.state.gameResults.length + 1)
+  const handPiles: [HandCardData[], HandCardData[], HandCardData[]] = [
+    toHandCards(arrangement.pile1), toHandCards(arrangement.pile2), toHandCards(arrangement.pile3),
+  ]
+
   return (
-    <View>
-      <Text style={styles.sectionHint}>Tap one card, then tap another to swap them. P1 must stay weaker than P2, and P2 weaker than P3.</Text>
-      <Text style={styles.opponentLine}>Opponents: {opponents.map(seat => seat.bot?.name ?? seat.id).join(', ')}</Text>
+    <SharedGameTableFrame>
+      <SharedGameTableSurface backgroundSource={TABLE_BG} atmosphere="early">
+        <View style={[styles.table, { paddingBottom: insets.bottom + 10 }]}>
+          <GameTopBar
+            tierName="RISE"
+            tierStars={1}
+            round={headerRound}
+            totalRounds={3}
+            isWeb={false}
+            insetsTop={insets.top}
+            opacity={1}
+            leftSlot={phase === 'arranging' ? (
+              <Text style={[styles.timerText, timeLeftMs <= 5000 && styles.timerTextUrgent]}>
+                {(session.items.freezeExpiresAt ?? 0) > Date.now() ? 'FROZEN' : `${Math.ceil(timeLeftMs / 1000)}s`}
+              </Text>
+            ) : undefined}
+            rightSlot={(
+              <Pressable accessibilityRole="button" accessibilityLabel="Exit Tier D Solo" onPress={handleExit}>
+                <Text style={styles.exitLink}>EXIT</Text>
+              </Pressable>
+            )}
+          />
+          <Text style={styles.infoLine}>LEVEL {session.state.level} · MATCH {session.matchNumber}/3</Text>
 
-      {([1, 2, 3] as TierDGameNumber[]).map(pile => (
-        <PileRow
-          key={pile}
-          title={`G${pile}`}
-          communityCards={session.state.communityPiles[pileKeyFor(pile)]}
-          handCards={arrangement[pileKeyFor(pile)]}
-          selected={selected?.pile === pile ? selected.index : null}
-          onCardTap={index => onCardTap(pile, index)}
-        />
-      ))}
-
-      <Text style={[styles.foulBanner, legal ? styles.foulBannerLegal : styles.foulBannerIllegal]}>
-        {legal ? 'Legal order - ready to reveal' : 'FOUL - G1 is not weaker than G2, or G2 is not weaker than G3'}
-      </Text>
-
-      <Pressable accessibilityRole="button" accessibilityLabel="Submit arrangement and reveal G1" onPress={onReady} style={[styles.primaryButton, !legal && styles.primaryButtonWarn]}>
-        <Text style={styles.primaryButtonText}>{legal ? 'READY' : 'REVEAL ANYWAY (FOUL)'}</Text>
-      </Pressable>
-    </View>
-  )
-}
-
-function PileRow({ title, communityCards, handCards, selected, onCardTap }: {
-  title: string
-  communityCards: EngineCard[]
-  handCards: EngineCard[]
-  selected: number | null
-  onCardTap: (index: number) => void
-}) {
-  const cardSize = handCards.length > 3 ? { width: 40, height: 58 } : { width: 46, height: 66 }
-  return (
-    <View style={styles.pileRow}>
-      <Text style={styles.pileLabel}>{title}</Text>
-      <View style={styles.pileCardsGroup}>
-        {communityCards.map(card => <EngineCardFace key={cardKey(card)} card={card} width={cardSize.width} height={cardSize.height} />)}
-        <View style={styles.pileGap} />
-        {handCards.map((card, index) => (
-          <EngineCardFace key={cardKey(card)} card={card} width={cardSize.width} height={cardSize.height} selected={selected === index} onPress={() => onCardTap(index)} />
-        ))}
-      </View>
-    </View>
-  )
-}
-
-// --- Revealed phase (one game's result) ---
-function RevealedView({ session, resolution, onContinue }: { session: TierDSoloSession; resolution: TierDGameResolution; onContinue: () => void }) {
-  const winnerName = resolution.winnerId ? seatLabel(session, resolution.winnerId) : null
-  return (
-    <View>
-      <Text style={styles.sectionTitle}>G{resolution.game} RESULT</Text>
-      <Text style={styles.resultWinner}>
-        {winnerName ? `${winnerName} wins +${resolution.points} pts${resolution.bonusPoints ? ` (Triple Sweep +${resolution.bonusPoints})` : ''}` : 'No winner this pile'}
-      </Text>
-
-      {session.state.seats.map(seat => {
-        const hand = resolution.hands[seat.id]
-        if (!hand) return null
-        const fouled = resolution.fouled[seat.id]
-        return (
-          <View key={seat.id} style={styles.handRow}>
-            <Text style={styles.handRowLabel}>
-              {seatLabel(session, seat.id)}{fouled ? ' (FOUL)' : ''} - {handRankLabel(hand.rank)}
-            </Text>
-            <View style={styles.pileCardsGroup}>
-              {hand.bestFive.map(card => (
-                <EngineCardFace key={cardKey(card)} card={card} width={38} height={54} winner={resolution.winnerId === seat.id} />
-              ))}
+          <View style={styles.tableContent}>
+            {opponents.map((seat, index) => (
+              <BotSeat
+                key={seat.id}
+                seat={seat}
+                score={session.state.scores[seat.id] ?? 0}
+                revealed={botRevealedCodes(session, seat.id)}
+                seatCount={opponents.length}
+                index={index}
+              />
+            ))}
+            <View style={styles.mainArea}>
+              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} />
             </View>
           </View>
-        )
-      })}
 
-      <Pressable accessibilityRole="button" accessibilityLabel="Continue" onPress={onContinue} style={styles.primaryButton}>
-        <Text style={styles.primaryButtonText}>{resolution.game < 3 ? `CONTINUE TO G${resolution.game + 1}` : 'SEE MATCH RESULT'}</Text>
+          <PlayerHud score={session.state.scores[TIER_D_SOLO_HUMAN_ID] ?? 0} />
+
+          {phase === 'revealed' && resolution && (
+            <>
+              <Text style={styles.resultBanner}>
+                {resolution.winnerId
+                  ? `${seatLabel(session, resolution.winnerId)} wins +${resolution.points} pts${resolution.bonusPoints ? ` (Triple Sweep +${resolution.bonusPoints})` : ''}${session.items.xX?.pile === resolution.game && resolution.winnerId === TIER_D_SOLO_HUMAN_ID ? ' (DOUBLED x2)' : ''}`
+                  : 'No winner this pile'}
+              </Text>
+              {missionResultLabel(resolution) && (
+                <UserMissionBurst
+                  eventKey={`L${session.state.level}-M${session.matchNumber}-G${resolution.game}`}
+                  success={(resolution.missionScores[TIER_D_SOLO_HUMAN_ID] ?? 0) > 0}
+                >
+                  <Text style={styles.missionResultBanner}>{missionResultLabel(resolution)}</Text>
+                </UserMissionBurst>
+              )}
+              {session.state.fouled[TIER_D_SOLO_HUMAN_ID] && (
+                <Pressable onPress={handleUndoFoul} accessibilityRole="button" accessibilityLabel="Undo the foul arrangement">
+                  <Text style={styles.undoLink}>UNDO - fix your arrangement{itemStock?.undo ? ` (×${itemStock.undo})` : ''}</Text>
+                </Pressable>
+              )}
+            </>
+          )}
+
+          {phase === 'arranging' && (
+            <Text style={[styles.foulBanner, legal ? styles.foulBannerLegal : styles.foulBannerIllegal]}>
+              {legal ? 'Legal order - ready to reveal' : 'FOUL - G1 is not weaker than G2, or G2 is not weaker than G3'}
+            </Text>
+          )}
+
+          {phase === 'arranging' && preReady && (
+            <ItemRail
+              session={session}
+              stock={itemStock}
+              swapArmed={swapArmed}
+              doublePicking={doublePicking}
+              onToggleSwap={handleToggleSwap}
+              onShuffle={handleShuffleHand}
+              onToggleDoublePick={handleToggleDoublePick}
+              onPickPile={handlePickDoublePile}
+              onFreeze={handleActivateFreeze}
+            />
+          )}
+
+          <View style={styles.handWrap}>
+            <MissionRail
+              state={buildMissionRailState(session, phase, resolution)}
+              matchKey={`L${session.state.level}-M${session.matchNumber}`}
+              ready={phase === 'arranging'}
+            />
+            <View style={styles.handArea}>
+              <PlayerHandView
+                piles={handPiles}
+                selected={selected ? { pi: selected.pile - 1, ci: selected.index } : null}
+                onCardPress={(pi, ci) => handleCardTap((pi + 1) as TierDGameNumber, ci)}
+                isVip={false}
+              />
+            </View>
+          </View>
+
+          <View style={styles.actionBar}>
+            {phase === 'arranging' && (
+              <GameActionButton
+                label={legal ? 'READY' : 'REVEAL ANYWAY (FOUL)'}
+                variant={legal ? 'primary' : 'danger'}
+                onPress={handleReady}
+                accessibilityLabel="Submit arrangement and reveal"
+              />
+            )}
+            {phase === 'revealed' && resolution && (
+              <GameActionButton
+                label={resolution.game < 3 ? `CONTINUE TO G${resolution.game + 1}` : 'SEE MATCH RESULT'}
+                onPress={handleContinue}
+                accessibilityLabel="Continue"
+              />
+            )}
+          </View>
+
+          {phase === 'matchSummary' && matchSummary && (
+            <CenterOverlay>
+              <MatchSummaryOverlay session={session} matchNumber={matchSummary.matchNumber} scores={matchSummary.scores} onContinue={handleContinueToNextMatch} />
+            </CenterOverlay>
+          )}
+
+          {phase === 'levelComplete' && levelOutcome && levelOutcome.kind === 'level_complete' && (
+            <CenterOverlay>
+              <LevelCompleteOverlay session={session} level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleLevelCompleteExit} />
+            </CenterOverlay>
+          )}
+
+          {comboBurst && <ComboCardBurst eventKey={comboBurst.eventKey} kind={comboBurst.kind} bonus={comboBurst.bonus} />}
+          {tripleSweep && <TripleSweepArc scores={tripleSweep.scores} onFinish={() => setTripleSweep(null)} />}
+          {winStreakCount !== null && <WinStreakSun count={winStreakCount} onFinish={() => setWinStreakCount(null)} />}
+        </View>
+      </SharedGameTableSurface>
+    </SharedGameTableFrame>
+  )
+}
+
+// --- Pre-READY item rail: Swap/Shuffle/Double Pile (ไม่รวม Undo ที่อยู่ติด resultBanner ตอน revealed,
+// และไม่รวม auto_sort ที่ขัดกับมติ 2026-08-16 ห้ามเปิด Auto Sort กลับมา) item ทุกตัวใช้ได้ครั้งเดียวต่อ
+// Match (maxPerMatch:1 ของ unifiedTierRules.ts) — useTierDItemLocal เช็ค+หักสต็อกจริงให้แล้วที่ handler
+function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onShuffle, onToggleDoublePick, onPickPile, onFreeze }: {
+  session: TierDSoloSession
+  stock: Partial<Record<TierDItemKey, number>> | undefined
+  swapArmed: boolean
+  doublePicking: boolean
+  onToggleSwap: () => void
+  onShuffle: () => void
+  onToggleDoublePick: () => void
+  onPickPile: (pile: TierDGameNumber) => void
+  onFreeze: () => void
+}) {
+  const usage = session.items.usage
+  const swapUsed = (usage.swap ?? 0) > 0
+  const shuffleUsed = (usage.shuffle ?? 0) > 0
+  const doubleUsed = (usage.xX ?? 0) > 0
+  const freezeUsed = (usage.freeze ?? 0) > 0
+  const doubleTarget = session.items.xX?.pile
+  const swapDisabled = swapUsed || !stock?.swap
+  const shuffleDisabled = shuffleUsed || !stock?.shuffle
+  const doubleDisabled = doubleUsed || !stock?.double_pile
+  const freezeDisabled = freezeUsed || !stock?.freeze
+  return (
+    <View style={styles.itemRail}>
+      <Pressable disabled={swapDisabled} onPress={onToggleSwap} style={[styles.itemButton, swapArmed && styles.itemButtonActive, swapDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Swap item">
+        <Text style={styles.itemButtonLabel}>SWAP{stock?.swap ? ` ×${stock.swap}` : ''}</Text>
       </Pressable>
+      <Pressable disabled={shuffleDisabled} onPress={onShuffle} style={[styles.itemButton, shuffleDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Shuffle item">
+        <Text style={styles.itemButtonLabel}>SHUFFLE{stock?.shuffle ? ` ×${stock.shuffle}` : ''}</Text>
+      </Pressable>
+      <Pressable disabled={doubleDisabled} onPress={onToggleDoublePick} style={[styles.itemButton, doublePicking && styles.itemButtonActive, doubleDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Double Pile item">
+        <Text style={styles.itemButtonLabel}>{doubleTarget ? `G${doubleTarget} ×2` : 'DOUBLE'}{stock?.double_pile ? ` ×${stock.double_pile}` : ''}</Text>
+      </Pressable>
+      <Pressable disabled={freezeDisabled} onPress={onFreeze} style={[styles.itemButton, freezeDisabled && styles.itemButtonDisabled]} accessibilityRole="button" accessibilityLabel="Use Freeze item">
+        <Text style={styles.itemButtonLabel}>FREEZE{stock?.freeze ? ` ×${stock.freeze}` : ''}</Text>
+      </Pressable>
+      {swapArmed && <Text style={styles.itemHint}>Tap a card in your hand to swap it</Text>}
+      {doublePicking && (
+        <View style={styles.doublePickRow}>
+          {([1, 2, 3] as TierDGameNumber[]).map(pile => (
+            <Pressable key={pile} onPress={() => onPickPile(pile)} style={styles.doublePickButton} accessibilityRole="button" accessibilityLabel={`Double G${pile}`}>
+              <Text style={styles.doublePickLabel}>G{pile}</Text>
+            </Pressable>
+          ))}
+        </View>
+      )}
     </View>
   )
 }
 
-// --- Match summary (between the 3 Matches of a Level) ---
-function MatchSummaryView({ session, matchNumber, scores, onContinue }: { session: TierDSoloSession; matchNumber: 1 | 2 | 3; scores: Record<string, number>; onContinue: () => void }) {
+// --- AI seat (top row) — ตำแหน่ง/ขนาดไพ่ตรงกับต้นแบบออนไลน์เดิม (TierDBotSeat, d69b802~1) ---
+function seatPosition(seatCount: number, index: number) {
+  if (seatCount === 1) return styles.botCenter
+  if (seatCount === 2) return index === 0 ? styles.botLeft : styles.botRight
+  return index === 0 ? styles.botLeft : index === 1 ? styles.botCenter : styles.botRight
+}
+function seatCardMetrics(seatCount: number) {
+  const threeAi = seatCount === 3
+  const compact = seatCount >= 2
+  return { cardW: threeAi ? 32 : compact ? 38 : 50, cardH: threeAi ? 46 : compact ? 54 : 72, overlap: threeAi ? -26 : compact ? -29 : -35 }
+}
+function BotSeat({ seat, score, revealed, seatCount, index }: {
+  seat: TierDSoloSession['state']['seats'][number]
+  score: number
+  revealed: string[]
+  seatCount: number
+  index: number
+}) {
+  const metrics = seatCardMetrics(seatCount)
+  const threeAiOffset = seatCount === 3 ? (index === 1 ? -30 : 30) : 0
+  return (
+    <View style={[styles.botSeat, seatPosition(seatCount, index), { transform: [{ translateY: threeAiOffset }] }]}>
+      <View style={styles.seatHud}>
+        <SeatAvatar botId={seat.bot?.id ?? seat.id} />
+        <View style={styles.seatHudText}>
+          <Text style={styles.seatName} numberOfLines={1}>{seat.bot?.name ?? 'Opponent'}</Text>
+          <Text style={styles.seatScoreLine}>SCORE {score}</Text>
+        </View>
+      </View>
+      <BossHandRow revealed={revealed} showPileLabels={false} showFrame={false} cardW={metrics.cardW} cardH={metrics.cardH} overlap={metrics.overlap} twoRows={seatCount === 2} />
+    </View>
+  )
+}
+
+// --- Player's own avatar/name/score, shown above the hand ---
+function PlayerHud({ score }: { score: number }) {
+  const avatarId = usePlayerStore(state => state.profile?.avatarId)
+  const displayName = usePlayerStore(state => state.profile?.displayName)
+  return (
+    <View style={styles.playerHudRow}>
+      <AvatarFrame size={30}>
+        <AvatarDisplay config={{ type: 'preset', presetKey: avatarId ?? PRESET_AVATARS[0].key, frameKey: 'default' }} size={30} showFrame={false} />
+      </AvatarFrame>
+      <View style={styles.seatHudText}>
+        <Text style={styles.seatName} numberOfLines={1}>{displayName ?? 'You'}</Text>
+        <Text style={styles.seatScoreLine}>SCORE {score}</Text>
+      </View>
+    </View>
+  )
+}
+
+// --- Community piles (G1/G2/G3), shown face-up at all times ---
+function CommunityRow({ community, missions }: { community: TierDSoloSession['state']['communityPiles']; missions: Mission[] }) {
+  return (
+    <View style={styles.communityRow}>
+      {([1, 2, 3] as TierDGameNumber[]).map(game => {
+        const mission = missions.find(m => m.pile === game)
+        return (
+        <View key={game} style={styles.communityPile}>
+          <Text style={styles.communityLabel}>G{game}</Text>
+          {mission && (
+            <Text style={[styles.missionBadge, mission.negative && styles.missionBadgeNegative]} numberOfLines={1}>
+              {missionLabel(mission)}
+            </Text>
+          )}
+          <View style={styles.communityCardsRow}>
+            {community[pileKeyFor(game)].map((card, index) => (
+              <Image
+                key={cardCode(card)}
+                source={CARD_IMG[cardCode(card)]}
+                resizeMode="contain"
+                style={[styles.communityCard, index > 0 && styles.communityCardOverlap]}
+              />
+            ))}
+          </View>
+        </View>
+        )
+      })}
+    </View>
+  )
+}
+
+// --- Overlay shell (Match/Level summary) ---
+function CenterOverlay({ children }: { children: React.ReactNode }) {
+  return (
+    <View style={styles.overlayBackdrop}>
+      <View style={styles.overlayCard}>{children}</View>
+    </View>
+  )
+}
+
+// COMBO/SUPER COMBO + mission streak ถูกคำนวณปิดท้ายตอน commitCurrentGame() ของ G3 แล้ว (ผ่าน
+// commitTierDCombo) ก่อน finishMatch() จะสร้าง session ของ match ถัดไป — ของ match ที่เพิ่งจบ
+// เลยยังอ่านได้จาก session.state ตรงๆ ไม่ว่าจะโผล่ใน MatchSummaryOverlay (Match 1-2) หรือ
+// LevelCompleteOverlay (Match 3 ซึ่งไม่มี MatchSummaryOverlay คั่นก่อนจบ Level)
+function comboSummaryLine(session: TierDSoloSession): string | null {
+  const bonus = session.state.comboBonuses?.[TIER_D_SOLO_HUMAN_ID] ?? 0
+  const streakBonus = session.state.missionStreakBonusAward ?? 0
+  const total = bonus + streakBonus
+  if (total === 0) return null
+  const kind = tierDComboKinds(session.state)[TIER_D_SOLO_HUMAN_ID]
+  const label = kind === 'SUPER_COMBO' ? 'SUPER COMBO' : kind === 'COMBO' ? 'COMBO' : 'Mission streak'
+  return `${label} +${total} pts`
+}
+
+function MatchSummaryOverlay({ session, matchNumber, scores, onContinue }: { session: TierDSoloSession; matchNumber: 1 | 2 | 3; scores: Record<string, number>; onContinue: () => void }) {
   const sorted = [...session.state.seats].sort((a, b) => (scores[b.id] ?? 0) - (scores[a.id] ?? 0))
+  const combo = comboSummaryLine(session)
   return (
     <View>
       <Text style={styles.sectionTitle}>MATCH {matchNumber} COMPLETE</Text>
+      {combo && <Text style={styles.comboBanner}>{combo}</Text>}
       {sorted.map(seat => (
         <Text key={seat.id} style={styles.scoreLine}>{seatLabel(session, seat.id)}: {scores[seat.id] ?? 0} pts</Text>
       ))}
-      <Pressable accessibilityRole="button" accessibilityLabel={`Start Match ${matchNumber + 1}`} onPress={onContinue} style={styles.primaryButton}>
-        <Text style={styles.primaryButtonText}>START MATCH {matchNumber + 1}</Text>
-      </Pressable>
+      <GameActionButton label={`START MATCH ${matchNumber + 1}`} onPress={onContinue} accessibilityLabel={`Start Match ${matchNumber + 1}`} />
     </View>
   )
 }
 
-// --- Level complete (3rd Match finished) ---
-function LevelCompleteView({ level, outcome, onNextLevel, onExit }: {
+function LevelCompleteOverlay({ session, level, outcome, onNextLevel, onExit }: {
+  session: TierDSoloSession
   level: number
   outcome: { playerWon: boolean; rewardedItems: { item: TierDItemKey; quantity: number }[]; milestoneTokensGranted: number }
   onNextLevel: () => void
   onExit: () => void
 }) {
+  const combo = comboSummaryLine(session)
   return (
     <View>
       {outcome.playerWon ? (
@@ -342,6 +769,8 @@ function LevelCompleteView({ level, outcome, onNextLevel, onExit }: {
         <Text style={styles.levelFailedBanner}>LEVEL NOT CLEARED - try Level {level} again.</Text>
       )}
 
+      {combo && <Text style={styles.comboBanner}>{combo}</Text>}
+
       <SoloLevelRewardSummary
         rewardedItems={outcome.rewardedItems}
         milestoneTokensGranted={outcome.milestoneTokensGranted}
@@ -350,56 +779,81 @@ function LevelCompleteView({ level, outcome, onNextLevel, onExit }: {
 
       {outcome.playerWon ? (
         <>
-          <Pressable accessibilityRole="button" accessibilityLabel={`Play Level ${level + 1}`} onPress={onNextLevel} style={styles.primaryButton}>
-            <Text style={styles.primaryButtonText}>PLAY LEVEL {level + 1}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Save and exit" onPress={onExit} style={styles.secondaryButton}>
-            <Text style={styles.secondaryButtonText}>SAVE & EXIT</Text>
-          </Pressable>
+          <GameActionButton label={`PLAY LEVEL ${level + 1}`} onPress={onNextLevel} accessibilityLabel={`Play Level ${level + 1}`} style={styles.overlayButtonGap} />
+          <GameActionButton label="SAVE & EXIT" variant="secondary" onPress={onExit} accessibilityLabel="Save and exit" style={styles.overlayButtonGap} />
         </>
       ) : (
         // แพ้ = กลับไปเลือกโหมดใหม่ของ level เดิมเสมอ (ไม่เล่นต่อในหน้านี้ตรงๆ แล้ว) — ให้สลับไปลอง
         // Stack แทนได้จาก mode-select ตามมติ Chunk 3 (ดู docs/reference/stack_prototype.html)
-        <Pressable accessibilityRole="button" accessibilityLabel="Continue" onPress={onExit} style={styles.primaryButton}>
-          <Text style={styles.primaryButtonText}>CONTINUE</Text>
-        </Pressable>
+        <GameActionButton label="CONTINUE" onPress={onExit} accessibilityLabel="Continue" style={styles.overlayButtonGap} />
       )}
     </View>
   )
 }
 
 const styles = StyleSheet.create({
-  root: { flex: 1, backgroundColor: BG },
-  header: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingBottom: 8, gap: 10 },
-  exitButton: { position: 'absolute', left: 16, paddingVertical: 6, paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: BORDER },
-  exitButtonText: { color: TEXT_DIM, fontSize: 13, fontWeight: '600' },
-  headerTitle: { color: GOLD, fontSize: 20, fontWeight: '800', letterSpacing: 1 },
-  headerSub: { color: TEXT_FAINT, fontSize: 13 },
-  scroll: { flex: 1 },
-  scrollContent: { paddingHorizontal: 16, paddingBottom: 24 },
+  table: { flex: 1 },
+  exitLink: { color: GOLD, fontWeight: '800', fontSize: 11, letterSpacing: 0.5 },
+  timerText: { color: GREEN_HI, fontWeight: '900', fontSize: 13, fontVariant: ['tabular-nums'] },
+  timerTextUrgent: { color: RED },
+  infoLine: { color: TEXT_FAINT, fontSize: 11, textAlign: 'center', marginTop: -2, marginBottom: 2 },
   sectionHint: { color: TEXT_DIM, fontSize: 13, marginBottom: 8, lineHeight: 18 },
-  opponentLine: { color: TEXT_FAINT, fontSize: 12, marginBottom: 12 },
   sectionTitle: { color: GOLD, fontSize: 18, fontWeight: '800', marginBottom: 10, textAlign: 'center' },
-  pileRow: { backgroundColor: PANEL, borderRadius: 12, borderWidth: 1, borderColor: BORDER, padding: 10, marginBottom: 10 },
-  pileLabel: { color: GOLD_ALT, fontSize: 13, fontWeight: '700', marginBottom: 6 },
-  pileCardsGroup: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
-  pileGap: { width: 10 },
-  foulBanner: { textAlign: 'center', fontSize: 13, fontWeight: '700', paddingVertical: 8, marginBottom: 10 },
+
+  // ตำแหน่งที่นั่ง AI แบบ absolute ตรงกับต้นแบบออนไลน์เดิม (top/left/center/right) — tableContent
+  // ต้องมี flex:1 + position:relative ให้ botSeat (absolute) อิงตำแหน่งจากมันโดยไม่กินที่ใน flex flow จริง
+  tableContent: { flex: 1, position: 'relative', minHeight: 170 },
+  mainArea: { flex: 1, alignItems: 'center', justifyContent: 'center' },
+  botSeat: { position: 'absolute', top: 2, alignItems: 'center', gap: 5, zIndex: 3 },
+  botLeft: { left: 4, alignItems: 'flex-start' },
+  botCenter: { alignSelf: 'center' },
+  botRight: { right: 4, alignItems: 'flex-end' },
+  seatHud: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  seatHudText: { gap: 1, maxWidth: 105 },
+  seatName: { color: TEXT, fontSize: 11, fontWeight: '800' },
+  seatScoreLine: { color: GREEN_HI, fontSize: 10, fontWeight: '900' },
+  playerHudRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, marginBottom: 2 },
+
+  communityRow: { flexDirection: 'row', justifyContent: 'center', gap: 16, marginTop: 10 },
+  communityPile: { alignItems: 'center' },
+  communityLabel: { color: GOLD_ALT, fontSize: 10, fontWeight: '800', marginBottom: 3 },
+  missionBadge: { color: GREEN_HI, fontSize: 8, fontWeight: '800', marginBottom: 3, maxWidth: 76, textAlign: 'center' },
+  missionBadgeNegative: { color: RED },
+  communityCardsRow: { flexDirection: 'row' },
+  communityCard: { width: 32, height: 46 },
+  communityCardOverlap: { marginLeft: -11 },
+
+  resultBanner: { color: TEXT, fontSize: 14, fontWeight: '700', textAlign: 'center', marginTop: 10 },
+  missionResultBanner: { color: GOLD_ALT, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 2 },
+  comboBanner: { color: GREEN_HI, fontSize: 15, fontWeight: '900', textAlign: 'center', marginBottom: 8 },
+  foulBanner: { textAlign: 'center', fontSize: 12, fontWeight: '700', marginTop: 10 },
   foulBannerLegal: { color: GREEN_HI },
   foulBannerIllegal: { color: RED },
-  primaryButton: { backgroundColor: GOLD, borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 4 },
-  primaryButtonWarn: { backgroundColor: RED },
-  primaryButtonText: { color: BG, fontSize: 15, fontWeight: '800', letterSpacing: 0.5 },
-  secondaryButton: { borderRadius: 12, paddingVertical: 14, alignItems: 'center', marginTop: 10, borderWidth: 1, borderColor: BORDER },
-  secondaryButtonText: { color: TEXT_DIM, fontSize: 14, fontWeight: '700', letterSpacing: 0.5 },
-  resultWinner: { color: TEXT, fontSize: 15, fontWeight: '700', textAlign: 'center', marginBottom: 14 },
-  handRow: { backgroundColor: BG_ALT, borderRadius: 10, borderWidth: 1, borderColor: BORDER, padding: 10, marginBottom: 8 },
-  handRowLabel: { color: TEXT_DIM, fontSize: 13, fontWeight: '600', marginBottom: 6 },
+  undoLink: { color: GOLD, fontSize: 12, fontWeight: '800', textAlign: 'center', marginTop: 4, textDecorationLine: 'underline' },
+
+  itemRail: { flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: 8, flexWrap: 'wrap' },
+  itemButton: { borderWidth: 1, borderColor: BORDER, borderRadius: 8, paddingVertical: 5, paddingHorizontal: 10, backgroundColor: 'rgba(7,21,13,.55)' },
+  itemButtonActive: { borderColor: GOLD, backgroundColor: 'rgba(255,215,106,.18)' },
+  itemButtonDisabled: { opacity: 0.35 },
+  itemButtonLabel: { color: TEXT, fontSize: 10, fontWeight: '800' },
+  itemHint: { width: '100%', color: GOLD_ALT, fontSize: 11, fontWeight: '700', textAlign: 'center', marginTop: 4 },
+  doublePickRow: { flexDirection: 'row', gap: 8, marginTop: 4 },
+  doublePickButton: { borderWidth: 1, borderColor: GOLD, borderRadius: 8, paddingVertical: 4, paddingHorizontal: 12 },
+  doublePickLabel: { color: GOLD, fontSize: 11, fontWeight: '800' },
+
+  handWrap: { position: 'relative', marginTop: 'auto' },
+  handArea: {},
+  actionBar: { alignItems: 'center', paddingTop: 8, paddingHorizontal: 20 },
+
   scoreLine: { color: TEXT, fontSize: 15, fontWeight: '600', marginBottom: 6, textAlign: 'center' },
-  levelUpBanner: { color: GOLD, fontSize: 32, fontWeight: '900', textAlign: 'center', marginTop: 24, marginBottom: 6, letterSpacing: 1.5 },
-  levelFailedBanner: { color: RED, fontSize: 18, fontWeight: '800', textAlign: 'center', marginTop: 24, marginBottom: 12 },
-  rewardBox: { backgroundColor: PANEL, borderRadius: 12, borderWidth: 1, borderColor: BORDER, padding: 12, marginTop: 16 },
+  levelUpBanner: { color: GOLD, fontSize: 28, fontWeight: '900', textAlign: 'center', marginBottom: 6, letterSpacing: 1.5 },
+  levelFailedBanner: { color: RED, fontSize: 17, fontWeight: '800', textAlign: 'center', marginBottom: 12 },
+  rewardBox: { backgroundColor: PANEL, borderRadius: 12, borderWidth: 1, borderColor: BORDER, padding: 12, marginTop: 14, marginBottom: 14 },
   rewardTitle: { color: GOLD_ALT, fontSize: 13, fontWeight: '700', marginBottom: 6 },
   rewardLine: { color: TEXT_DIM, fontSize: 13, marginBottom: 2, textTransform: 'capitalize' },
   milestoneLine: { color: GREEN_HI, fontSize: 14, fontWeight: '700', textAlign: 'center', marginTop: 12 },
+  overlayButtonGap: { marginTop: 8 },
+
+  overlayBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,.72)', padding: 20 },
+  overlayCard: { width: '100%', maxWidth: 420, backgroundColor: BG_ALT, borderRadius: 16, borderWidth: 2, borderColor: GOLD, padding: 20 },
 })

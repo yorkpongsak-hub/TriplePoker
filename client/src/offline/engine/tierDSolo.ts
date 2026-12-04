@@ -261,6 +261,18 @@ export function swapTierDHandCard(level: TierDLevelState, seatId: string, cardIn
   assertTierDCardConservation(level)
 }
 
+/** Return the whole 11-card hand to the draw pile and deal a fresh 11 from it (เหมือน Swap แต่ยกชุด). */
+export function shuffleTierDHand(level: TierDLevelState, seatId: string, random: () => number): void {
+  if (level.gameResults.length > 0 || level.arrangements[seatId]) throw new Error('Shuffle is available only before READY')
+  const hand = level.dealtHands[seatId]
+  if (!hand || level.drawPile.length < hand.length) throw new Error('Not enough cards left to shuffle')
+  const returned = hand.splice(0, hand.length)
+  const pool = shuffleWith([...level.drawPile, ...returned], random)
+  level.dealtHands[seatId] = pool.slice(0, returned.length)
+  level.drawPile = pool.slice(returned.length)
+  assertTierDCardConservation(level)
+}
+
 /** Validate and commit the physical layout. An invalid G1 < G2 < G3 order is revealed as a foul, never rearranged. */
 export function submitTierDArrangement(level: TierDLevelState, seatId: string, arrangement: TierDArrangement): void {
   const dealt = level.dealtHands[seatId]
@@ -619,7 +631,7 @@ function withoutCards(source: readonly Card[], removed: readonly Card[]): Card[]
 function cardsForGame(arrangement: TierDArrangement, game: TierDGameNumber): Card[] {
   return game === 1 ? arrangement.pile1 : game === 2 ? arrangement.pile2 : arrangement.pile3
 }
-function shuffleWith(deck: Card[], random: () => number): Card[] {
+export function shuffleWith(deck: Card[], random: () => number): Card[] {
   const shuffled = [...deck]
   for (let i = shuffled.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]] }
   return shuffled

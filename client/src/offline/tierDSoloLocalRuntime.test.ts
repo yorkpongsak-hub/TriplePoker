@@ -272,3 +272,118 @@ describe('useTierDItemLocal', () => {
     expect(store.getState().profile!.tierDSolo.items.shuffle).toBe(0)
   })
 })
+
+describe('shuffleHandLocal (item: shuffle)', () => {
+  test('จับไพ่ใหม่ทั้ง 11 ใบ การ์ดรวมยังครบ 52 ใบเดิม และมือใหม่ต่างจากมือเดิม', async () => {
+    const { runtime } = await freshRuntimeAtLevel(1)
+    const session = runtime.startTierDSoloLevel(mulberry32(7))
+    const before = [...session.state.dealtHands[runtime.TIER_D_SOLO_HUMAN_ID]]
+    runtime.shuffleHandLocal(session, mulberry32(99))
+    const after = session.state.dealtHands[runtime.TIER_D_SOLO_HUMAN_ID]
+    expect(after).toHaveLength(11)
+    expect(after).not.toEqual(before)
+    expect(() => require('./engine/tierDSolo').assertTierDCardConservation(session.state)).not.toThrow()
+  })
+
+  test('ใช้ไม่ได้อีกหลัง submitArrangement (ห้ามแก้มือหลังล็อก Arrangement แล้ว)', async () => {
+    const { runtime, engine } = await freshRuntimeAtLevel(1)
+    const session = runtime.startTierDSoloLevel(mulberry32(7))
+    const arrangement = engine.automaticTierDArrangement(session.state.dealtHands[runtime.TIER_D_SOLO_HUMAN_ID], session.state.communityPiles, mulberry32(7))
+    runtime.submitArrangement(session, arrangement)
+    expect(() => runtime.shuffleHandLocal(session, mulberry32(99))).toThrow()
+  })
+})
+
+describe('setDoublePileTarget + revealCurrentGame (item: double_pile)', () => {
+  test('กองที่เลือก Double แล้วผู้เล่นชนะ ต้องได้คะแนนตรงกับ pileWinScore(doubled=true) เป๊ะ', async () => {
+    let found: { resolution: any; humanId: string } | undefined
+    for (let seed = 1; seed < 300 && !found; seed++) {
+      const { runtime, engine } = await freshRuntimeAtLevel(1)
+      const session = runtime.startTierDSoloLevel(mulberry32(seed))
+      const arrangement = engine.automaticTierDArrangement(session.state.dealtHands[runtime.TIER_D_SOLO_HUMAN_ID], session.state.communityPiles, mulberry32(seed))
+      runtime.setDoublePileTarget(session, 1)
+      runtime.submitArrangement(session, arrangement)
+      const resolution = runtime.revealCurrentGame(session)
+      if (resolution.winnerId === runtime.TIER_D_SOLO_HUMAN_ID) found = { resolution, humanId: runtime.TIER_D_SOLO_HUMAN_ID }
+    }
+    expect(found).toBeDefined()
+    const { pileWinScore } = require('./engine/leagueGameplay')
+    const winnerRank = found!.resolution.hands[found!.humanId].rank
+    expect(found!.resolution.points).toBe(pileWinScore(1, 1, winnerRank, true))
+  })
+
+  test('กองที่ไม่ได้เลือก Double ไม่ได้รับผลคูณ 2 เลย', async () => {
+    let found: { resolution: any; humanId: string } | undefined
+    for (let seed = 1; seed < 300 && !found; seed++) {
+      const { runtime, engine } = await freshRuntimeAtLevel(1)
+      const session = runtime.startTierDSoloLevel(mulberry32(seed))
+      const arrangement = engine.automaticTierDArrangement(session.state.dealtHands[runtime.TIER_D_SOLO_HUMAN_ID], session.state.communityPiles, mulberry32(seed))
+      runtime.setDoublePileTarget(session, 2) // เลือก G2 แต่เราจะเช็คผล G1
+      runtime.submitArrangement(session, arrangement)
+      const resolution = runtime.revealCurrentGame(session) // นี่คือ G1
+      if (resolution.winnerId === runtime.TIER_D_SOLO_HUMAN_ID) found = { resolution, humanId: runtime.TIER_D_SOLO_HUMAN_ID }
+    }
+    expect(found).toBeDefined()
+    const { pileWinScore } = require('./engine/leagueGameplay')
+    const winnerRank = found!.resolution.hands[found!.humanId].rank
+    expect(found!.resolution.points).toBe(pileWinScore(1, 1, winnerRank, false))
+  })
+})
+
+describe('activateFreeze (item: freeze) + Match Timer constants', () => {
+  test('ตั้ง freezeExpiresAt ไปข้างหน้าตามระยะเวลาที่กำหนด และใช้ได้ครั้งเดียวต่อ Match (maxPerMatch:1)', async () => {
+    const { store, runtime } = await freshRuntimeAtLevel(1)
+    store.getState().grantTierDItem('freeze', 2)
+    const session = runtime.startTierDSoloLevel(mulberry32(1))
+    const before = Date.now()
+    expect(runtime.useTierDItemLocal(session, 'freeze').ok).toBe(true)
+    runtime.activateFreeze(session, runtime.TIER_D_FREEZE_DURATION_MS)
+    expect(session.items.freezeExpiresAt).toBeGreaterThanOrEqual(before + runtime.TIER_D_FREEZE_DURATION_MS)
+    // ใช้ซ้ำในแมตช์เดียวกันไม่ได้ ถึงจะมีสต็อกเหลือก็ตาม (itemUsagePolicies.freeze.maxPerMatch===1)
+    expect(runtime.useTierDItemLocal(session, 'freeze').ok).toBe(false)
+  })
+})
+
+describe('undoFoulRecovery (item: undo) — กู้ Arrangement ที่ฟาวล์', () => {
+  test('ฟาวล์แล้ว foulPendingRecovery เป็น true, item อื่นใช้ไม่ได้จนกว่าจะ Undo, Undo แล้วแก้ Arrangement ใหม่ให้หายฟาวล์ได้จริง', async () => {
+    let foulSeed: number | undefined
+    let session: any
+    let runtime: any
+    let engine: any
+    let store: any
+    for (let seed = 1; seed < 300 && !foulSeed; seed++) {
+      const fresh = await freshRuntimeAtLevel(1)
+      const candidateSession = fresh.runtime.startTierDSoloLevel(mulberry32(seed))
+      const naiveArrangement = fresh.engine.defaultTierDArrangement(candidateSession.state.dealtHands[fresh.runtime.TIER_D_SOLO_HUMAN_ID])
+      if (!fresh.runtime.isTierDArrangementLegal(candidateSession, naiveArrangement)) {
+        foulSeed = seed; session = candidateSession; runtime = fresh.runtime; engine = fresh.engine; store = fresh.store
+      }
+    }
+    expect(foulSeed).toBeDefined()
+
+    const foulArrangement = engine.defaultTierDArrangement(session.state.dealtHands[runtime.TIER_D_SOLO_HUMAN_ID])
+    runtime.submitArrangement(session, foulArrangement)
+    expect(session.state.fouled[runtime.TIER_D_SOLO_HUMAN_ID]).toBe(true)
+    const scoreSnapshot = { ...session.state.scores }
+    runtime.revealCurrentGame(session)
+    expect(session.items.foulPendingRecovery).toBe(true)
+
+    // item อื่น (มีสต็อกก็ตาม) ใช้ไม่ได้ขณะรอกู้ฟาวล์
+    store.getState().grantTierDItem('shuffle', 1)
+    expect(runtime.useTierDItemLocal(session, 'shuffle').ok).toBe(false)
+
+    // ไม่มี undo ในสต็อก ใช้ไม่ได้
+    expect(runtime.useTierDItemLocal(session, 'undo').ok).toBe(false)
+    store.getState().grantTierDItem('undo', 1)
+    expect(runtime.useTierDItemLocal(session, 'undo').ok).toBe(true)
+
+    runtime.undoFoulRecovery(session, scoreSnapshot)
+    expect(session.items.foulPendingRecovery).toBe(false)
+    expect(session.state.games[0].resolved).toBe(false)
+
+    const legalArrangement = engine.automaticTierDArrangement(session.state.dealtHands[runtime.TIER_D_SOLO_HUMAN_ID], session.state.communityPiles, mulberry32(foulSeed! + 1))
+    runtime.submitUndoArrangement(session, legalArrangement, session.currentGame)
+    expect(session.state.fouled[runtime.TIER_D_SOLO_HUMAN_ID]).toBe(false)
+    expect(() => runtime.revealCurrentGame(session)).not.toThrow()
+  })
+})

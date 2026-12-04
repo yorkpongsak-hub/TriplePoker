@@ -15,7 +15,7 @@
 
 import { rng } from './rng'
 import { faceKey, isJoker, makeJoker, type StackCard } from './cards'
-import { coverMap, freeChecker } from './layout'
+import { coverMap, freeChecker, type StackSlot } from './layout'
 import { bestScoreWild, handRank, scorePile, type StackPileResult } from './scoring'
 import { type StackBoardResult } from './generator'
 import { getLevel, getDailyLevel, setsForLevel } from './levelSource'
@@ -49,6 +49,46 @@ function compactAxis(raw: number[]): Map<number, number> {
     map.set(xs[i], cursor)
   }
   return map
+}
+
+/** มติลุงเยาะ 2026-12-04: Vita mahjong ต้องไม่มีแถวไหนแสดงเกิน 6 ใบ — บาง layout (เช่น Bridges/Temple/
+ * Plateau/Split Plateau) มีแถวติดกัน (z,y ดิบเดียวกัน) ที่มี 7 ใบในข้อมูลดิบ (ห้ามแก้ตัวเลขพิกัด) ฟังก์ชันนี้
+ * ตัดแถวที่เกิน 6 ออกเป็นแถวย่อยสำหรับ "เรนเดอร์" เท่านั้น โดยขยับ y ของกลุ่มที่ล้นลง +1 หน่วยต่อแถวย่อย
+ * (ครึ่งก้าวเดียวกับที่ deck ชั้นถัดไปเยื้องอยู่แล้ว ไม่ใช่เต็มแถว กันบอร์ดสูงขึ้นเกินจำเป็น) ตัดที่ช่องว่าง x
+ * มากที่สุดก่อนเสมอ (ถ้า layout มีกลุ่มธรรมชาติอยู่แล้ว เช่น Split Plateau ซ้าย 3+ขวา 4 จะตัดตรงช่องว่างเดิม
+ * พอดี) ถ้าทุกช่องว่างเท่ากัน (แถวติดกันยาวๆ) ตัดกึ่งกลางให้สมดุลที่สุด — คืนค่า "renderY" ต่อ slot ไว้ป้อนเข้า
+ * compactAxis แทน y ดิบ ไม่กระทบ freeChecker/coverMap ที่ยังอ่าน lv.slots ดิบเหมือนเดิม */
+const MAX_CARDS_PER_ROW = 6
+
+function chunkRow(order: number[], slots: StackSlot[]): number[][] {
+  if (order.length <= MAX_CARDS_PER_ROW) return [order]
+  let bestI = 1
+  let bestScore = -Infinity
+  for (let i = 1; i < order.length; i++) {
+    const gap = slots[order[i]].x - slots[order[i - 1]].x
+    const balance = -Math.abs(i - order.length / 2)
+    const score = gap * 1000 + balance
+    if (score > bestScore) { bestScore = score; bestI = i }
+  }
+  return [...chunkRow(order.slice(0, bestI), slots), ...chunkRow(order.slice(bestI), slots)]
+}
+
+function splitOverflowRows(slots: StackSlot[]): number[] {
+  const renderY = slots.map(s => s.y)
+  const groups = new Map<string, number[]>()
+  slots.forEach((s, i) => {
+    const key = `${s.z}|${s.y}`
+    const arr = groups.get(key)
+    if (arr) arr.push(i); else groups.set(key, [i])
+  })
+  for (const indices of groups.values()) {
+    if (indices.length <= MAX_CARDS_PER_ROW) continue
+    const order = indices.slice().sort((a, b) => slots[a].x - slots[b].x)
+    chunkRow(order, slots).forEach((chunk, rank) => {
+      if (rank > 0) chunk.forEach(i => { renderY[i] = slots[i].y + rank })
+    })
+  }
+  return renderY
 }
 
 /** อัตราส่วนไพ่ deck B ที่ถูกบังด้านบนที่จะเริ่มเกมเป็นไพ่หงายหลัง (ต้องแตะเพื่อ peek ก่อนรู้ว่าใบไหน) —
@@ -121,9 +161,10 @@ export function createStackGame(level: number, daily: boolean, salt: string): St
   const down = new Set<number>()
   for (let i = 0; i < n; i++) if (isCov(i) && rr() < hr) down.add(i)
   const freeAt = freeChecker(lv.slots)
+  const renderY = splitOverflowRows(lv.slots)
   const xMap = compactAxis(lv.slots.map(t => t.x))
-  const yMap = compactAxis(lv.slots.map(t => t.y))
-  const slotsCompact = lv.slots.map(t => ({ x: xMap.get(t.x)!, y: yMap.get(t.y)! }))
+  const yMap = compactAxis(renderY)
+  const slotsCompact = lv.slots.map((t, i) => ({ x: xMap.get(t.x)!, y: yMap.get(renderY[i])! }))
   const bwPx = Math.max(...slotsCompact.map(t => t.x)) * UX + 45 + 12
   const bhPx = Math.max(...slotsCompact.map(t => t.y)) * UY + 60 + 16
   return {

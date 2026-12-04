@@ -108,9 +108,9 @@ function fmtTime(ms: number): string {
  *
  * ไพ่บนกระดาน (k) กับไพ่ duel (cw/ch) แยกสเกลกันแล้ว (เดิมผูก k ตัวเดียวกันตามเจตนาต้นฉบับด้านบน)
  * เพราะลุงเยาะเทสจริงแล้วยืนยัน duel box ลงตัวดีแล้ว ห้ามโตตามไปด้วยตอนขยายกระดาน — duelK ยังคำนวณ
- * จากอัตราส่วนความกว้างเดียวกับก่อนแก้ (เพดาน 1.25 เท่าเดิม) ส่วน boardK ยกเพดานเป็น 2.5 ให้ไพ่บน
- * กระดานขยายได้เท่าที่พื้นที่จอยังไหว (บาง level/layout ความกว้างบอร์ดเสมือนใกล้เพดานเดิมอยู่แล้ว เลย
- * โตได้ไม่เท่ากันทุก level ตามที่ลุงเยาะเลือก "ขยายเท่าที่จอไหว" แทนบังคับ 2 เท่าตายตัว) */
+ * จากอัตราส่วนความกว้างเดียวกับก่อนแก้ (เพดาน 1.25 เท่าเดิม) ส่วน boardK เดิมยกเพดานเป็น 2.5 แต่ลุงเยาะ
+ * ขอจำกัดใหม่ (2026-12-04): เล็กสุดเท่าที่พื้นที่บีบบังคับ (floor 0.3 เดิม ไม่เปลี่ยน) ใหญ่สุดไม่เกิน 1.25
+ * เท่าของขนาดฐาน 45×60 (ลดเพดานจาก 2.5 ลงมา กันไพ่บนกระดานดูใหญ่เกินสัดส่วนไพ่ duel/UI อื่น) */
 function computeFit(feltW: number, feltH: number, duelW: number, boardW: number, boardH: number) {
   if (!feltW || !feltH || !boardW || !boardH) return { k: 1, cw: 67.5, ch: 90 }
   const ratioW = (feltW - 16) / boardW
@@ -121,7 +121,7 @@ function computeFit(feltW: number, feltH: number, duelW: number, boardW: number,
   const ch = (cw * 60) / 45
 
   const FBAR_H = 64
-  let k = Math.max(0.3, Math.min(2.5, ratioW))
+  let k = Math.max(0.3, Math.min(1.25, ratioW))
   for (let it = 0; it < 6; it++) {
     const totalH = boardH * k + FBAR_H + 24 // พื้นที่ felt เอง (board+fbar), ไม่รวม duel (วัด feltH แยกจาก duel แล้ว)
     if (totalH <= feltH || k <= 0.3) break
