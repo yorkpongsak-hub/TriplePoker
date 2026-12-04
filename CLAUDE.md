@@ -221,6 +221,11 @@
 - **สวิตช์เดียวคุมทั้งหมด:** `OFFLINE_V1` ใน `client/src/config/releaseScope.ts` (ปัจจุบัน `true`) — เปิด multiplayer กลับคืนแค่เปลี่ยนเป็น `false`
 - Arena/Grandmaster/Sovereign/Monarch/VIP Plus/VIP Crew ยังปิดแบบ fail-closed เหมือนเดิมตามมติ 2026-09-29 (ส่วนนี้ไม่เปลี่ยน) — เอกสาร/checklist Device QA ของ Adept/Mastermind/High Noble ใน "สถานะ 2026-11-20" ด้านบนยังใช้ได้ตอนเปิด multiplayer รอบหน้า ไม่ได้ถูกยกเลิก แค่ยังไม่ใช่งานของรอบ v1.0 นี้
 
+**งานล่าสุด (2026-12-04):** Rise/Duel ได้ Post-match Analysis ฟรีทุกคน (Mission/Combo recompute เต็มรูปแบบ พอร์ตจาก `server/src/game/tierDAnalysis.ts` เดิม) + ยืนยันว่า Personal Best (เวลาไวสุด/win streak/คะแนนสูงสุด) ทำงานอยู่แล้วทั้ง Solo/Duel ผ่าน `completeLevel()` ไม่ต้องเขียนเพิ่ม — commit `22069cb` บน `release/android-1.0-qa` · tsc/Jest (8 suites, 116 tests)/i18n ผ่านหมด
+
+**Pending ก่อน build signed RC ของ v1.0 (Rise + Stack ล้วน):**
+1. **Device QA บนมือถือ Android จริง (ยังไม่ได้ทำ):** ใช้ [docs/TriplePoker_RiseDeviceQA_v1_0.md](docs/TriplePoker_RiseDeviceQA_v1_0.md) — คนละ checklist กับของ Adept/Mastermind/High Noble เดิม (อันนั้นเก็บไว้ใช้ตอนเปิด paid multiplayer รอบหน้า) เพราะ Rise/Duel/Stack ไม่ต้องมี server/LAN setup เลย ครอบคลุม entry flow, Solo 3-Match, Duel 3-ดวล+trade, milestone/Personal Best, Analysis, Stack ย่อ และ regression
+
 ---
 
 ## 🔧 Workflow Rules
