@@ -31,6 +31,7 @@ import {
   type TierDGameResolution,
 } from './engine/tierDSolo'
 import { isSharedArrangementFoul } from './engine/sharedCardRules'
+import { analyzeTierDCompletedMatch, knownTierDOpponentsBeforeReveal, type TierDMatchAnalysis } from './engine/tierDAnalysis'
 import { levelRewardSchedule, tierDLevelRewardPlan } from './engine/tierDRewards'
 import { resolveGameRules, itemPolicyError, newMatchItemState, domainItem, type MatchItemState } from './engine/unifiedTierRules'
 import { usePlayerStore, TIER_D_ITEM_KEYS, type TierDItemKey } from './playerStore'
@@ -48,6 +49,9 @@ export type TierDSoloSession = {
   items: MatchItemState
   committedThrough: number
   levelStartedAt: number
+  /** Post-match Analysis ของ Match ที่จบไปแล้วใน Level นี้ (สูงสุด 3 — ดู finishMatch) ฟรีให้ทุกคน
+   * ไม่ gate VIP แล้ว (มติลุงเยาะ 2026-12-04 — v1.0 ออฟไลน์ไม่มี concept VIP/login อยู่แล้ว) */
+  analysisSnapshots: TierDMatchAnalysis[]
 }
 
 /** รูปร่างขั้นต่ำที่ฟังก์ชัน arrange/reveal/item ด้านล่างต้องการจริงๆ (state/currentGame/committedThrough/
@@ -76,6 +80,7 @@ function buildFreshSession(level: number, random: () => number): TierDSoloSessio
     items: newMatchItemState(),
     committedThrough: 0,
     levelStartedAt: Date.now(),
+    analysisSnapshots: [],
   }
 }
 
@@ -207,6 +212,7 @@ export function finishMatch(session: TierDSoloSession, random: () => number = Ma
   for (const seat of session.state.seats) {
     session.cumulativeScores[seat.id] = (session.cumulativeScores[seat.id] ?? 0) + (session.state.scores[seat.id] ?? 0)
   }
+  session.analysisSnapshots.push(analyzeTierDCompletedMatch(session.state, TIER_D_SOLO_HUMAN_ID, session.matchNumber, knownTierDOpponentsBeforeReveal(session.state)))
 
   if (session.matchNumber < 3) {
     const nextState = freshMatchState(session.state.level, random, session.state.comboBotId)
@@ -219,6 +225,7 @@ export function finishMatch(session: TierDSoloSession, random: () => number = Ma
       items: newMatchItemState(),
       committedThrough: 0,
       levelStartedAt: session.levelStartedAt,
+      analysisSnapshots: session.analysisSnapshots,
     }
     return { kind: 'next_match', session: nextSession }
   }

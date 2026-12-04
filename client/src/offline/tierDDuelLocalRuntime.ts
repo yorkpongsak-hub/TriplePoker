@@ -16,6 +16,7 @@ import {
   type TierDLevelState,
   type TierDGameNumber,
 } from './engine/tierDSolo'
+import { analyzeTierDCompletedMatch, knownTierDOpponentsBeforeReveal, type TierDMatchAnalysis } from './engine/tierDAnalysis'
 import {
   TIER_D_DUEL_ECONOMY,
   tierDDuelActive,
@@ -44,6 +45,9 @@ export type TierDDuelSession = {
   committedThrough: number
   items: MatchItemState
   levelStartedAt: number
+  /** Post-match Analysis ของดวลที่จบไปแล้วใน Level นี้ (สูงสุด 3 — ดู settleCurrentDuel) เหมือน
+   * Solo's TierDSoloSession.analysisSnapshots ฟรีให้ทุกคนเช่นกัน */
+  analysisSnapshots: TierDMatchAnalysis[]
 }
 
 /** ยอดรวมที่ต้องมีอย่างน้อยก่อนเข้า Duel ได้ — buy-in + เดิมพันทั้ง 3 ดวลรวมกัน (กรณีเลวร้ายสุดคือ
@@ -91,7 +95,7 @@ export function startTierDDuelLevel(random: () => number = Math.random): TierDDu
   spendStakeForCurrentDuel(state)
   return {
     ok: true,
-    session: { state, currentGame: 1, committedThrough: 0, items: newMatchItemState(), levelStartedAt: Date.now() },
+    session: { state, currentGame: 1, committedThrough: 0, items: newMatchItemState(), levelStartedAt: Date.now(), analysisSnapshots: [] },
   }
 }
 
@@ -112,6 +116,7 @@ export function settleCurrentDuel(session: TierDDuelSession, random: () => numbe
   const opponentScore = state.scores[opponentId] ?? 0
   const won = tierDDuelWon(playerScore, opponentScore)
   const stake = tierDDuelStake(state.duel.current)
+  session.analysisSnapshots.push(analyzeTierDCompletedMatch(state, TIER_D_SOLO_HUMAN_ID, (state.duel.current + 1) as 1 | 2 | 3, knownTierDOpponentsBeforeReveal(state)))
   const settlement = settleTierDDuel(stake, playerScore, opponentScore)
   recordTierDDuelResult(state.duel, { opponentId, playerScore, opponentScore, won, settlement })
   usePlayerStore.getState().addTokens(settlement.grossPayout)

@@ -56,6 +56,7 @@ import TripleSweepArc from '../../../src/components/vfx/TripleSweepArc'
 import WinStreakSun from '../../../src/components/vfx/WinStreakSun'
 import AvatarFrame from '../../../src/components/game/AvatarFrame'
 import { AvatarDisplay, PRESET_AVATARS } from '../../../src/components/profile/AvatarPicker'
+import { TierDVIPAnalysis, tierDAnalysisSnapshotFromMatch } from '../../../src/components/game/TierDVIPAnalysis'
 
 const TABLE_BG = require('../../../assets/images/table_default.png')
 
@@ -208,6 +209,7 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
   const [comboBurst, setComboBurst] = useState<{ eventKey: string; kind: 'COMBO' | 'SUPER_COMBO' | 'YOU_WIN'; bonus: number } | null>(null)
   const [tripleSweep, setTripleSweep] = useState<{ scores: { game: TierDGameNumber; points: number }[] } | null>(null)
   const [winStreakCount, setWinStreakCount] = useState<number | null>(null)
+  const [analysisOpen, setAnalysisOpen] = useState(false)
 
   const legal = isTierDArrangementLegal(session, arrangement)
   const preReady = !session.state.arrangements[TIER_D_SOLO_HUMAN_ID]
@@ -419,6 +421,7 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
     setTradeSelection({})
     setSwapArmed(false)
     setDoublePicking(false)
+    setAnalysisOpen(false)
     setPhase('arranging')
   }
 
@@ -566,9 +569,20 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
           )}
 
           {phase === 'levelComplete' && levelOutcome && levelOutcome.kind === 'level_complete' && (
-            <CenterOverlay>
-              <DuelCompleteOverlay session={session} level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleLevelCompleteExit} />
-            </CenterOverlay>
+            analysisOpen ? (
+              <View style={styles.analysisOverlay}>
+                <TierDVIPAnalysis
+                  level={session.state.level}
+                  snapshots={session.analysisSnapshots.map(tierDAnalysisSnapshotFromMatch)}
+                  onBack={() => setAnalysisOpen(false)}
+                  onNext={handleNextLevel}
+                />
+              </View>
+            ) : (
+              <CenterOverlay>
+                <DuelCompleteOverlay session={session} level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleLevelCompleteExit} onOpenAnalysis={() => setAnalysisOpen(true)} />
+              </CenterOverlay>
+            )
           )}
 
           {comboBurst && <ComboCardBurst eventKey={comboBurst.eventKey} kind={comboBurst.kind} bonus={comboBurst.bonus} />}
@@ -801,12 +815,13 @@ function TradeCardGrid({ cards, selected, onPick }: { cards: EngineCard[]; selec
   )
 }
 
-function DuelCompleteOverlay({ session, level, outcome, onNextLevel, onExit }: {
+function DuelCompleteOverlay({ session, level, outcome, onNextLevel, onExit, onOpenAnalysis }: {
   session: TierDDuelSession
   level: number
   outcome: { playerWon: boolean; rewardedItems: { item: TierDItemKey; quantity: number }[]; milestoneTokensGranted: number }
   onNextLevel: () => void
   onExit: () => void
+  onOpenAnalysis: () => void
 }) {
   const combo = comboSummaryLine(session)
   const duel = session.state.duel
@@ -837,6 +852,9 @@ function DuelCompleteOverlay({ session, level, outcome, onNextLevel, onExit }: {
         styles={{ rewardBox: styles.rewardBox, rewardTitle: styles.rewardTitle, rewardLine: styles.rewardLine, milestoneLine: styles.milestoneLine }}
       />
 
+      {/* Post-match Analysis ฟรีให้ทุกคน (มติลุงเยาะ 2026-12-04) - เปิดได้ทั้งชนะและแพ้ */}
+      <GameActionButton label="MATCH ANALYSIS" variant="secondary" onPress={onOpenAnalysis} accessibilityLabel="Open match analysis" style={styles.overlayButtonGap} />
+
       {outcome.playerWon ? (
         <>
           <GameActionButton label={`CHALLENGE LEVEL ${level + 1}`} onPress={onNextLevel} accessibilityLabel={`Challenge Level ${level + 1}`} style={styles.overlayButtonGap} />
@@ -851,6 +869,7 @@ function DuelCompleteOverlay({ session, level, outcome, onNextLevel, onExit }: {
 
 const styles = StyleSheet.create({
   table: { flex: 1 },
+  analysisOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 },
   blockedWrap: { alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 24 },
   exitLink: { color: GOLD, fontWeight: '800', fontSize: 11, letterSpacing: 0.5 },
   timerText: { color: GREEN_HI, fontWeight: '900', fontSize: 13, fontVariant: ['tabular-nums'] },

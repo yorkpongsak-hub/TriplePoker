@@ -48,6 +48,7 @@ import ComboCardBurst from '../../../src/components/vfx/ComboCardBurst'
 import UserMissionBurst from '../../../src/components/vfx/UserMissionBurst'
 import TripleSweepArc from '../../../src/components/vfx/TripleSweepArc'
 import WinStreakSun from '../../../src/components/vfx/WinStreakSun'
+import { TierDVIPAnalysis, tierDAnalysisSnapshotFromMatch } from '../../../src/components/game/TierDVIPAnalysis'
 
 const TABLE_BG = require('../../../assets/images/table_default.png')
 
@@ -209,6 +210,7 @@ export default function TierDSolo() {
   const [comboBurst, setComboBurst] = useState<{ eventKey: string; kind: 'COMBO' | 'SUPER_COMBO' | 'YOU_WIN'; bonus: number } | null>(null)
   const [tripleSweep, setTripleSweep] = useState<{ scores: { game: TierDGameNumber; points: number }[] } | null>(null)
   const [winStreakCount, setWinStreakCount] = useState<number | null>(null)
+  const [analysisOpen, setAnalysisOpen] = useState(false)
 
   const legal = isTierDArrangementLegal(session, arrangement)
   // Swap/Shuffle/Double Pile แก้ dealtHands/เลือกกองก่อน READY เท่านั้น — พอ submit ไปแล้ว (รวมตอนกลับมา
@@ -428,6 +430,7 @@ export default function TierDSolo() {
     setLevelOutcome(null)
     setSwapArmed(false)
     setDoublePicking(false)
+    setAnalysisOpen(false)
     setPhase('arranging')
   }
 
@@ -564,9 +567,20 @@ export default function TierDSolo() {
           )}
 
           {phase === 'levelComplete' && levelOutcome && levelOutcome.kind === 'level_complete' && (
-            <CenterOverlay>
-              <LevelCompleteOverlay session={session} level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleLevelCompleteExit} />
-            </CenterOverlay>
+            analysisOpen ? (
+              <View style={styles.analysisOverlay}>
+                <TierDVIPAnalysis
+                  level={session.state.level}
+                  snapshots={session.analysisSnapshots.map(tierDAnalysisSnapshotFromMatch)}
+                  onBack={() => setAnalysisOpen(false)}
+                  onNext={handleNextLevel}
+                />
+              </View>
+            ) : (
+              <CenterOverlay>
+                <LevelCompleteOverlay session={session} level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleLevelCompleteExit} onOpenAnalysis={() => setAnalysisOpen(true)} />
+              </CenterOverlay>
+            )
           )}
 
           {comboBurst && <ComboCardBurst eventKey={comboBurst.eventKey} kind={comboBurst.kind} bonus={comboBurst.bonus} />}
@@ -750,12 +764,13 @@ function MatchSummaryOverlay({ session, matchNumber, scores, onContinue }: { ses
   )
 }
 
-function LevelCompleteOverlay({ session, level, outcome, onNextLevel, onExit }: {
+function LevelCompleteOverlay({ session, level, outcome, onNextLevel, onExit, onOpenAnalysis }: {
   session: TierDSoloSession
   level: number
   outcome: { playerWon: boolean; rewardedItems: { item: TierDItemKey; quantity: number }[]; milestoneTokensGranted: number }
   onNextLevel: () => void
   onExit: () => void
+  onOpenAnalysis: () => void
 }) {
   const combo = comboSummaryLine(session)
   return (
@@ -777,6 +792,9 @@ function LevelCompleteOverlay({ session, level, outcome, onNextLevel, onExit }: 
         styles={{ rewardBox: styles.rewardBox, rewardTitle: styles.rewardTitle, rewardLine: styles.rewardLine, milestoneLine: styles.milestoneLine }}
       />
 
+      {/* Post-match Analysis ฟรีให้ทุกคน (มติลุงเยาะ 2026-12-04) - เปิดได้ทั้งชนะและแพ้ */}
+      <GameActionButton label="MATCH ANALYSIS" variant="secondary" onPress={onOpenAnalysis} accessibilityLabel="Open match analysis" style={styles.overlayButtonGap} />
+
       {outcome.playerWon ? (
         <>
           <GameActionButton label={`PLAY LEVEL ${level + 1}`} onPress={onNextLevel} accessibilityLabel={`Play Level ${level + 1}`} style={styles.overlayButtonGap} />
@@ -793,6 +811,7 @@ function LevelCompleteOverlay({ session, level, outcome, onNextLevel, onExit }: 
 
 const styles = StyleSheet.create({
   table: { flex: 1 },
+  analysisOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 },
   exitLink: { color: GOLD, fontWeight: '800', fontSize: 11, letterSpacing: 0.5 },
   timerText: { color: GREEN_HI, fontWeight: '900', fontSize: 13, fontVariant: ['tabular-nums'] },
   timerTextUrgent: { color: RED },
