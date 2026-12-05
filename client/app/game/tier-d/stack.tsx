@@ -92,42 +92,51 @@ function fmtTime(ms: number): string {
   return String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0')
 }
 
-/** คำนวณสเกลบอร์ด (k) + ขนาดไพ่ใน duel box (cw/ch) ให้พอดีพื้นที่ felt ที่วัดได้จริงผ่าน onLayout —
- * เป็นการพอร์ต "เจตนา" ของ fitBoard() ต้นฉบับ (บอร์ด+ไพ่ duel ย่อ/ขยายพร้อมกัน) ไม่ใช่สมการ DOM เป๊ะทุกตัว
- * (scope cut ที่แจ้งไว้ก่อนเริ่ม Chunk 4) — ใช้ RN layout จริงแทนการจำลอง document flow
+/** คำนวณสเกลบอร์ด (k) + ขนาดไพ่ของ AI/กองกลาง (cwAi/chAi) + ขนาดไพ่ของ slot ผู้เล่น (cwPlayer/chPlayer) ให้
+ * พอดีพื้นที่ที่วัดได้จริงผ่าน onLayout ของแต่ละกล่อง — เป็นการพอร์ต "เจตนา" ของ fitBoard() ต้นฉบับ ไม่ใช่
+ * สมการ DOM เป๊ะทุกตัว (scope cut ที่แจ้งไว้ก่อนเริ่ม Chunk 4) ใช้ RN layout จริงแทนการจำลอง document flow
  *
- * ไพ่ duel = 1.5 × ไพ่กระดาน ตามคอมเมนต์ต้นฉบับ (stack_prototype.html's fitBoard(): "ไพ่ในกล่องดวล
- * (1.5 × ไพ่กระดาน) ย่อ/ขยายพร้อมกัน") — เดิม Chunk 4 พอร์ตเป็น 45*k ตรงๆ ไม่ได้คูณ 1.5 ตกไป (บั๊ก
- * ที่ทำให้ไพ่ duel ดูเล็กกว่าที่ตั้งใจ) ลุงเยาะเทสจริงแล้วขอใหญ่ขึ้น ~50% ตรงกับค่า 1.5 นี้เป๊ะ
+ * **มติลุงเยาะ 2026-12-05 (รอบที่สอง): แยกแถว AI/กองกลาง ออกจากแถว slot ผู้เล่นแล้ว** (ย้าย slot ผู้เล่นไปไว้
+ * แทนตำแหน่ง TIME เดิม ดู render ด้านล่าง) — เดิมทั้ง 3 กลุ่ม (AI 3 ใบ+กองกลาง 2 ใบ+ผู้เล่น 5 ใบ = 7.2cw)
+ * แย่งพื้นที่กันอยู่แถวเดียว พอแยกแถวแล้วแต่ละกลุ่มมีพื้นที่เป็นของตัวเองเต็มๆ จึงขยายสัดส่วนฐาน (45×60) ได้
+ * มากขึ้นทั้งคู่ตามที่ขอ: AI/กองกลาง 0.75×→1.0× ส่วน slot ผู้เล่น (ไพ่ที่อ่านบ่อยสุด) ใหญ่กว่าอีกชั้นเป็น 1.15×
  *
- * capCw คำนวณจากแถวดวลเดียวที่รวม AI(3 ใบ)+กองกลาง(2 ใบ)+slot ผู้เล่น(5 ใบ) ไว้แถวเดียวกัน (ดู
- * duelRow ใน render ด้านล่าง) ใบถัดไปในกลุ่มเดียวกัน overlap -0.4*cw (เหลือเห็น 0.6*cw/ใบ):
- * AI 3 ใบ = cw*(1+0.6*2)=2.2cw · กองกลาง 2 ใบ = cw*(1+0.6*1)=1.6cw · slot 5 ใบ = cw*(1+0.6*4)=3.4cw
- * รวม 7.2cw + gap ระหว่าง 3 กลุ่ม (styles.duelGroupGap.marginLeft=10, มี 2 gap) + padding กล่อง duel
- * (styles.duel.padding=10, ซ้าย+ขวา=20)
+ * capCwAi: AI(3 ใบ)+กองกลาง(2 ใบ) แถวเดียวกัน (ดู duelRow) overlap -0.4*cw ต่อใบถัดไปในกลุ่มเดียวกัน (เหลือ
+ * เห็น 0.6*cw/ใบ): AI 3 ใบ=cw*(1+0.6*2)=2.2cw · กองกลาง 2 ใบ=cw*(1+0.6)=1.6cw รวม 3.8cw + gap 1 ช่อง
+ * (styles.duelGroupGap.marginLeft=10) + padding กล่อง duel (styles.duel.padding=10, ซ้าย+ขวา=20)
  *
- * ไพ่บนกระดาน (k) กับไพ่ duel (cw/ch) แยกสเกลกันแล้ว (เดิมผูก k ตัวเดียวกันตามเจตนาต้นฉบับด้านบน)
- * เพราะลุงเยาะเทสจริงแล้วยืนยัน duel box ลงตัวดีแล้ว ห้ามโตตามไปด้วยตอนขยายกระดาน — duelK ยังคำนวณ
- * จากอัตราส่วนความกว้างเดียวกับก่อนแก้ (เพดาน 1.25 เท่าเดิม) ส่วน boardK เดิมยกเพดานเป็น 2.5 แต่ลุงเยาะ
- * ขอจำกัดใหม่ (2026-12-04): เล็กสุดเท่าที่พื้นที่บีบบังคับ (floor 0.3 เดิม ไม่เปลี่ยน) ใหญ่สุดไม่เกิน 1.25
- * เท่าของขนาดฐาน 45×60 (ลดเพดานจาก 2.5 ลงมา กันไพ่บนกระดานดูใหญ่เกินสัดส่วนไพ่ duel/UI อื่น) */
-function computeFit(feltW: number, feltH: number, duelW: number, boardW: number, boardH: number) {
-  if (!feltW || !feltH || !boardW || !boardH) return { k: 1, cw: 67.5, ch: 90 }
+ * capCwPlayer: slot ผู้เล่น 5 ใบ แถวเดี่ยวไม่มีกลุ่มอื่นแย่ง: cw*(1+0.6*4)=3.4cw + padding กล่อง playerBox
+ * (styles.playerBox.paddingHorizontal=10, ซ้าย+ขวา=20 เหมือน duel — ไม่มี gap เพราะมีกลุ่มเดียว)
+ *
+ * groupK (อัตราส่วนความกว้างเพดาน 1.25) ใช้ร่วมกันทั้ง AI/กองกลาง/ผู้เล่น (คนละ cap แต่สูตรสเกลเดียวกัน
+ * เหมือนเดิมก่อนแก้รอบนี้) ส่วน boardK **มติลุงเยาะ 2026-12-05 (รอบที่สาม): ลบเพดาน 1.6 ออกทั้งหมด** —
+ * ลุงเยาะเทสจริงแล้วพบว่าหลาย layout (โดยเฉพาะ 100 เลเวลแรกที่ฐานไพ่ไม่กว้างมาก) ชน cap 1.6 ก่อนที่จะเต็ม
+ * ความกว้างจอจริง ทำให้ไพ่ดูเล็กทั้งที่ยังมีที่ว่างด้านข้างเหลือ — ตอนนี้ k = ratioW ตรงๆ (เต็มความกว้างกล่อง
+ * Stack เสมอ ไม่ว่า layout จะกว้างแค่ไหน) เหลือแค่ floor 0.3 กันบอร์ดเล็กเกินไปตอนพื้นที่แคบจริงๆ ส่วน loop
+ * ปรับความสูงด้านล่างยังคงไว้เหมือนเดิม กันไพ่สูงล้นจอแนวตั้ง (เต็มความกว้างได้เสมอ แต่ความสูงยังถูกจำกัดถ้า
+ * layout สูงเกินพื้นที่ felt ที่เหลือจริง) */
+function computeFit(feltW: number, feltH: number, duelW: number, playerW: number, boardW: number, boardH: number) {
+  if (!feltW || !feltH || !boardW || !boardH) return { k: 1, cwAi: 45, chAi: 60, cwPlayer: 51.75, chPlayer: 69 }
   const ratioW = (feltW - 16) / boardW
-  const duelK = Math.max(0.3, Math.min(1.25, ratioW))
-  const DUEL_GROUP_GAP = 10
-  const capCw = duelW > 0 ? Math.max(20, (duelW - 20 - DUEL_GROUP_GAP * 2) / 7.2) : 999
-  const cw = Math.min(45 * 1.5 * duelK, capCw)
-  const ch = (cw * 60) / 45
+  const groupK = Math.max(0.3, Math.min(1.25, ratioW))
+  const GROUP_GAP = 10
+
+  const capCwAi = duelW > 0 ? Math.max(20, (duelW - 20 - GROUP_GAP) / 3.8) : 999
+  const cwAi = Math.min(45 * 1.0 * groupK, capCwAi)
+  const chAi = (cwAi * 60) / 45
+
+  const capCwPlayer = playerW > 0 ? Math.max(20, (playerW - 20) / 3.4) : 999
+  const cwPlayer = Math.min(45 * 1.15 * groupK, capCwPlayer)
+  const chPlayer = (cwPlayer * 60) / 45
 
   const FBAR_H = 64
-  let k = Math.max(0.3, Math.min(1.25, ratioW))
+  let k = Math.max(0.3, ratioW)
   for (let it = 0; it < 6; it++) {
-    const totalH = boardH * k + FBAR_H + 24 // พื้นที่ felt เอง (board+fbar), ไม่รวม duel (วัด feltH แยกจาก duel แล้ว)
+    const totalH = boardH * k + FBAR_H + 24 // พื้นที่ felt เอง (board+fbar), ไม่รวม duel/playerBox (วัด feltH แยกแล้ว)
     if (totalH <= feltH || k <= 0.3) break
     k = Math.max(0.3, k * (feltH / totalH))
   }
-  return { k, cw, ch }
+  return { k, cwAi, chAi, cwPlayer, chPlayer }
 }
 
 export default function TierDStack() {
@@ -169,6 +178,7 @@ export default function TierDStack() {
   const [, setTick] = useState(0)
   const [feltSize, setFeltSize] = useState({ w: 0, h: 0 })
   const [duelWidth, setDuelWidth] = useState(0)
+  const [playerWidth, setPlayerWidth] = useState(0)
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   // Chunk 5: จังหวะชนะกอง — landed(โชว์ไพ่ที่ลง)→reveal(banner+SFX)→burst(pulse ไพ่ที่ชนะ) ก่อน commitWin()
   const [winVfx, setWinVfx] = useState<{ phase: 'landed' | 'reveal' | 'burst'; pending: StackPendingWin } | null>(null)
@@ -195,6 +205,23 @@ export default function TierDStack() {
       : withTiming(1, { duration: 100 })
   }, [purgeBurstIds.length, purgePulse])
   const purgeStyle = useAnimatedStyle(() => ({ transform: [{ scale: purgePulse.value }], opacity: purgeBurstIds.length ? 0.55 : 1 }))
+
+  // แตะไพ่ที่เลือกไม่ได้ (บัง/ขนาบ 2 ข้าง/Deck B ล็อก/ไพ่ซ้ำ/มือเต็ม) — สั่นซ้ายขวาเบาๆ บอกผู้เล่นว่าแตะไม่ติด
+  // (มติลุงเยาะ 2026-12-05) ข้าม animation ถ้าเปิด Reduce Motion ไว้ (เคลียร์ shakeTile เองหลังเวลาเท่ากัน)
+  const [shakeTile, setShakeTile] = useState<number | null>(null)
+  const shakeX = useSharedValue(0)
+  const shakeStyle = useAnimatedStyle(() => ({ transform: [{ translateX: shakeX.value }] }))
+  const SHAKE_DURATION_MS = 220
+  const triggerShake = (i: number) => {
+    setShakeTile(i)
+    if (!reduceMotionRef.current) {
+      shakeX.value = withSequence(
+        withTiming(-6, { duration: 40 }), withTiming(6, { duration: 40 }), withTiming(-5, { duration: 40 }),
+        withTiming(5, { duration: 40 }), withTiming(0, { duration: 40 })
+      )
+    }
+    setTimeout(() => setShakeTile(null), SHAKE_DURATION_MS)
+  }
 
   useEffect(() => {
     if (phase !== 'playing') return
@@ -305,11 +332,11 @@ export default function TierDStack() {
     if (phase !== 'playing' || inputLocked) return
     const result = tapCard(session, i)
     switch (result.kind) {
-      case 'ignored': return
+      case 'ignored': triggerShake(i); return
       case 'peeked': setSession({ ...session }); return
-      case 'blocked': if (result.bothSides) showToast('Blocked on both sides'); return
-      case 'locked': showToast('Deck B unlocks at Set 3'); return
-      case 'duplicate': showToast('Duplicate card'); return
+      case 'blocked': triggerShake(i); if (result.bothSides) showToast('Blocked on both sides'); return
+      case 'locked': triggerShake(i); showToast('Deck B unlocks at Set 3'); return
+      case 'duplicate': triggerShake(i); showToast('Duplicate card'); return
       case 'joker_banked': showToast('Joker saved to the slot'); handleAfter(result.after); return
       case 'played': handleAfter(result.after); return
     }
@@ -366,12 +393,13 @@ export default function TierDStack() {
     isDailyMode ? s.profile?.stackSolo.dailyBest[todayKey]?.score ?? 0 : s.profile?.stackSolo.levels[session.level]?.bestScore ?? 0
   ))
   const fit = useMemo(
-    () => computeFit(feltSize.w, feltSize.h, duelWidth, session.bwPx, session.bhPx),
-    [feltSize, duelWidth, session.bwPx, session.bhPx]
+    () => computeFit(feltSize.w, feltSize.h, duelWidth, playerWidth, session.bwPx, session.bhPx),
+    [feltSize, duelWidth, playerWidth, session.bwPx, session.bhPx]
   )
 
   const onFeltLayout = (e: LayoutChangeEvent) => setFeltSize({ w: e.nativeEvent.layout.width, h: e.nativeEvent.layout.height })
   const onDuelLayout = (e: LayoutChangeEvent) => setDuelWidth(e.nativeEvent.layout.width)
+  const onPlayerLayout = (e: LayoutChangeEvent) => setPlayerWidth(e.nativeEvent.layout.width)
 
   const setGroups: boolean[][] = []
   for (let s = 0; s < session.sets; s++) {
@@ -408,18 +436,33 @@ export default function TierDStack() {
         <View style={{ width: 36 }} />
       </View>
 
-      <View style={styles.stats}>
-        <View>
-          <Text style={styles.statLab}>SCORE</Text>
-          <Text style={[styles.statBig, { color: GOLD }]}>{session.score}</Text>
+      {/* มติลุงเยาะ 2026-12-05 รอบที่สอง: ย้าย slot วางไพ่ผู้เล่นมาแทนตำแหน่งกล่อง stats (เดิมโชว์
+          SCORE/TIME/BEST) ตรงนี้ — SCORE/TIME ย้ายลงไปรวมแถวกับไอคอนด้านล่างกล่อง Stack แล้ว (ดู fbar) */}
+      <View style={styles.playerBox} onLayout={onPlayerLayout}>
+        <View style={styles.playerHdr}>
+          <View>
+            <Text style={styles.lab2}>YOU · {pc.length}/3–5</Text>
+            {myScore
+              ? <Text style={[styles.rk, { color: GREEN_HI }]}>{myScore}</Text>
+              : <Text style={styles.rkWait}>Add {3 - pc.length} more</Text>}
+          </View>
+          <View style={{ alignItems: 'flex-end' }}>
+            <Text style={styles.statLab}>BEST</Text>
+            <Text style={styles.statBig}>{bestScoreForLevel}</Text>
+          </View>
         </View>
-        <View style={{ alignItems: 'center' }}>
-          <Text style={styles.statLab}>TIME</Text>
-          <Text style={styles.statBig}>{fmtTime(Date.now() - session.t0)}</Text>
-        </View>
-        <View style={{ alignItems: 'flex-end' }}>
-          <Text style={styles.statLab}>BEST</Text>
-          <Text style={styles.statBig}>{bestScoreForLevel}</Text>
+        <View style={styles.playerRow}>
+          {Array.from({ length: 5 }).map((_, k) => {
+            const played = session.pile[k]
+            if (played) {
+              return (
+                <Animated.View key={k} style={[{ marginLeft: k === 0 ? 0 : -fit.cwPlayer * 0.4 }, winVfx?.phase === 'burst' && burstStyle]}>
+                  {cardFace(played.c, fit.cwPlayer, fit.chPlayer, false)}
+                </Animated.View>
+              )
+            }
+            return <View key={k} style={[styles.emptySlot, { width: fit.cwPlayer, height: fit.chPlayer, marginLeft: k === 0 ? 0 : -fit.cwPlayer * 0.4 }, k < 3 && styles.emptySlotNeed]} />
+          })}
         </View>
       </View>
 
@@ -429,34 +472,15 @@ export default function TierDStack() {
             <Text style={styles.lab2}>AI · PILE {session.p + 1}</Text>
             <Text style={[styles.rk, { color: RED }]}>{rankName(a.score)}</Text>
           </View>
-          <View style={{ alignItems: 'flex-end' }}>
-            <Text style={styles.lab2}>YOU · {pc.length}/3–5</Text>
-            {myScore
-              ? <Text style={[styles.rk, { color: GREEN_HI }]}>{myScore}</Text>
-              : <Text style={styles.rkWait}>Add {3 - pc.length} more</Text>}
-          </View>
         </View>
-        {/* AI/กองกลาง/slot ผู้เล่น อยู่แถวเดียวกันเสมอ (ตรงกับ .one row ของต้นฉบับ: grp.ai/grp.sh/
-            grp.me) — แต่ก่อนพอร์ตเป็น 3 duelRow ซ้อนกันคนละแถว ลุงเยาะเทสจริงแล้วขอรวมแถวกลับคืน */}
+        {/* AI/กองกลาง อยู่แถวเดียวกัน ตรงกลาง ขยายใหญ่ขึ้น (มติลุงเยาะ 2026-12-05 รอบที่สอง — slot
+            ผู้เล่นย้ายขึ้นไปแทนตำแหน่ง TIME เดิมแล้ว ดู playerBox ด้านบน ไม่อยู่แถวนี้ร่วมด้วยอีกต่อไป) */}
         <View style={styles.duelRow}>
           <View style={styles.duelGroup}>
-            {a.cards.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }}>{cardFace(c, fit.cw, fit.ch, false)}</View>)}
+            {a.cards.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cwAi * 0.4 }}>{cardFace(c, fit.cwAi, fit.chAi, false)}</View>)}
           </View>
           <View style={[styles.duelGroup, styles.duelGroupGap]}>
-            {cm.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }}>{cardFace(c, fit.cw, fit.ch, false, COMM_BORDER)}</View>)}
-          </View>
-          <View style={[styles.duelGroup, styles.duelGroupGap, styles.duelGroupMe]}>
-            {Array.from({ length: 5 }).map((_, k) => {
-              const played = session.pile[k]
-              if (played) {
-                return (
-                  <Animated.View key={k} style={[{ marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }, winVfx?.phase === 'burst' && burstStyle]}>
-                    {cardFace(played.c, fit.cw, fit.ch, false)}
-                  </Animated.View>
-                )
-              }
-              return <View key={k} style={[styles.emptySlot, { width: fit.cw, height: fit.ch, marginLeft: k === 0 ? 0 : -fit.cw * 0.4 }, k < 3 && styles.emptySlotNeed]} />
-            })}
+            {cm.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cwAi * 0.4 }}>{cardFace(c, fit.cwAi, fit.chAi, false, COMM_BORDER)}</View>)}
           </View>
         </View>
       </View>
@@ -496,7 +520,7 @@ export default function TierDStack() {
                     hintTile === i && styles.tileHinted,
                   ]}
                 >
-                  <Animated.View style={[{ width: w * 0.86, height: h * 0.86, borderRadius: 6, overflow: 'hidden', opacity: locked && !faceDown ? 0.45 : 1 }, purgeBurstIds.includes(i) && purgeStyle]}>
+                  <Animated.View style={[{ width: w * 0.86, height: h * 0.86, borderRadius: 6, overflow: 'hidden', opacity: locked && !faceDown ? 0.45 : 1 }, purgeBurstIds.includes(i) && purgeStyle, shakeTile === i && shakeStyle]}>
                     {cardFace(card, w * 0.86, h * 0.86, faceDown)}
                   </Animated.View>
                   {locked && !faceDown && <Text style={[styles.lockGlyph, { right: w * 0.08 }]}>🔒</Text>}
@@ -507,6 +531,7 @@ export default function TierDStack() {
         </View>
 
         <View style={styles.fbar}>
+          {/* โจ๊กเกอร์ย้ายขึ้นมาแถวบนของไอคอน (มติลุงเยาะ 2026-12-05 รอบที่สอง) */}
           <View style={styles.jslots}>
             {[0, 1].map(k => (
               k < session.slot
@@ -516,16 +541,30 @@ export default function TierDStack() {
                 : <View key={k} style={[styles.jslot, styles.jslotEmpty]} />
             ))}
           </View>
-          <View style={styles.icons}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Undo (ad)" disabled={!session.hist.length || assistBusy || inputLocked} onPress={handleUndo} style={[styles.icb, (!session.hist.length || assistBusy || inputLocked) && styles.icbDisabled]}>
-              <Text style={styles.icbText}>↺</Text><Text style={styles.icbAd}>AD</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="Hint (ad)" disabled={assistBusy || inputLocked} onPress={handleHint} style={[styles.icb, (assistBusy || inputLocked) && styles.icbDisabled]}>
-              <Text style={styles.icbText}>💡</Text><Text style={styles.icbAd}>AD</Text>
-            </Pressable>
-            <Pressable accessibilityRole="button" accessibilityLabel="Shuffle (ad)" disabled={assistBusy || inputLocked} onPress={handleShuffle} style={[styles.icb, (assistBusy || inputLocked) && styles.icbDisabled]}>
-              <Text style={styles.icbText}>⤨</Text><Text style={styles.icbAd}>AD</Text>
-            </Pressable>
+          {/* SCORE/TIME ย้ายมารวมแถวกับไอคอนด้านล่างกล่อง Stack แล้ว (มติลุงเยาะ 2026-12-05 รอบที่สอง —
+              เดิมอยู่ใน stats ด้านบนสุด ตำแหน่งนั้นตอนนี้เป็น slot ผู้เล่นแล้ว ดู playerBox) */}
+          <View style={styles.fbarBottomRow}>
+            <View style={styles.miniStats}>
+              <View>
+                <Text style={styles.statLab}>SCORE</Text>
+                <Text style={[styles.statBig, { color: GOLD }]}>{session.score}</Text>
+              </View>
+              <View>
+                <Text style={styles.statLab}>TIME</Text>
+                <Text style={styles.statBig}>{fmtTime(Date.now() - session.t0)}</Text>
+              </View>
+            </View>
+            <View style={styles.icons}>
+              <Pressable accessibilityRole="button" accessibilityLabel="Undo (ad)" disabled={!session.hist.length || assistBusy || inputLocked} onPress={handleUndo} style={[styles.icb, (!session.hist.length || assistBusy || inputLocked) && styles.icbDisabled]}>
+                <Text style={styles.icbText}>↺</Text><Text style={styles.icbAd}>AD</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="Hint (ad)" disabled={assistBusy || inputLocked} onPress={handleHint} style={[styles.icb, (assistBusy || inputLocked) && styles.icbDisabled]}>
+                <Text style={styles.icbText}>💡</Text><Text style={styles.icbAd}>AD</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" accessibilityLabel="Shuffle (ad)" disabled={assistBusy || inputLocked} onPress={handleShuffle} style={[styles.icb, (assistBusy || inputLocked) && styles.icbDisabled]}>
+                <Text style={styles.icbText}>⤨</Text><Text style={styles.icbAd}>AD</Text>
+              </Pressable>
+            </View>
           </View>
         </View>
       </View>
@@ -611,7 +650,12 @@ const styles = StyleSheet.create({
   dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: BORDER },
   dotWon: { backgroundColor: GREEN_HI },
   dotCur: { backgroundColor: GOLD },
-  stats: { flexDirection: 'row', justifyContent: 'space-between', marginHorizontal: 10, marginBottom: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 12, backgroundColor: PANEL, borderWidth: 1, borderColor: BORDER },
+  // playerBox แทนที่ตำแหน่งกล่อง stats (SCORE/TIME/BEST) เดิม — ย้าย slot วางไพ่ผู้เล่นมาไว้ตรงนี้แทน
+  // (มติลุงเยาะ 2026-12-05 รอบที่สอง) คงสไตล์กล่องพาเนลเดิม (PANEL/BORDER) ไว้ ส่วน SCORE/TIME ย้ายลงไป
+  // รวมแถวกับไอคอนด้านล่างกล่อง Stack แล้ว (ดู miniStats/fbarBottomRow)
+  playerBox: { marginHorizontal: 10, marginBottom: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12, backgroundColor: PANEL, borderWidth: 1, borderColor: BORDER, gap: 6 },
+  playerHdr: { flexDirection: 'row', justifyContent: 'space-between' },
+  playerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 10 },
   statLab: { color: TEXT_DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
   statBig: { color: TEXT, fontSize: 16, fontWeight: '800' },
   // ลุงเยาะขอกล่อง slot ด้านบนเป็นแถบสีดำยาวเกือบเต็มความกว้างจอ (เทียบรูปอ้างอิง) — margin แคบลง + พื้นหลังเข้มขึ้นจาก PANEL (เขียว) เป็นดำเกือบมิด
@@ -620,10 +664,11 @@ const styles = StyleSheet.create({
   lab2: { color: TEXT_DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
   rk: { fontSize: 13, fontWeight: '800' },
   rkWait: { color: TEXT_DIM, fontSize: 11, fontWeight: '600' },
-  duelRow: { flexDirection: 'row', alignItems: 'center', minHeight: 10 },
+  // ตรงกลาง (มติลุงเยาะ 2026-12-05 รอบที่สอง) — เดิม duelGroupMe (flex:1) ดันกลุ่มอื่นไปทางซ้ายอัตโนมัติ
+  // พอย้าย slot ผู้เล่นออกจากแถวนี้ไปแล้วเลยต้องสั่ง center ตรงๆ แทน
+  duelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 10 },
   duelGroup: { flexDirection: 'row', alignItems: 'center' },
   duelGroupGap: { marginLeft: 10 },
-  duelGroupMe: { flex: 1, justifyContent: 'flex-end' },
   winBannerAnchor: { position: 'absolute', left: 0, right: 0, top: 6, alignItems: 'center', zIndex: 20 },
   winBanner: { backgroundColor: 'rgba(10,26,16,0.94)', borderWidth: 1, borderColor: GOLD, borderRadius: 14, paddingVertical: 10, paddingHorizontal: 18, alignItems: 'center', gap: 2 },
   winBannerTitle: { color: GOLD, fontSize: 16, fontWeight: '800', letterSpacing: 0.5 },
@@ -646,10 +691,13 @@ const styles = StyleSheet.create({
   jokerText: { color: '#D9A8FF', fontWeight: '800', letterSpacing: 1 },
   emptySlot: { borderWidth: 2, borderColor: BORDER, borderStyle: 'dashed', borderRadius: 6 },
   emptySlotNeed: { borderColor: GREEN_HI },
-  fbar: { width: '100%', flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', paddingHorizontal: 4, marginTop: 8 },
-  jslots: { flexDirection: 'row', gap: 6 },
+  // แยกเป็น 2 แถว (มติลุงเยาะ 2026-12-05 รอบที่สอง): โจ๊กเกอร์อยู่แถวบน, SCORE/TIME+ไอคอนอยู่แถวล่างแถวเดียวกัน
+  fbar: { width: '100%', paddingHorizontal: 4, marginTop: 8, gap: 8 },
+  jslots: { flexDirection: 'row', gap: 6, justifyContent: 'center' },
   jslot: { width: 40, height: 56, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
   jslotEmpty: { borderWidth: 2, borderColor: 'rgba(201,137,58,0.6)', borderStyle: 'dashed' },
+  fbarBottomRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  miniStats: { flexDirection: 'row', gap: 16 },
   icons: { flexDirection: 'row', gap: 8 },
   icb: { width: 46, height: 42, borderRadius: 12, borderWidth: 1, borderColor: BORDER, backgroundColor: '#1C4830', alignItems: 'center', justifyContent: 'center' },
   icbDisabled: { opacity: 0.4 },

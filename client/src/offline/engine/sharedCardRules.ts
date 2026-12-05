@@ -13,7 +13,9 @@ export function assertCardZones(zones: Record<string, readonly Card[]>, expected
 export function evaluateSharedPile(arrangement: ThreePiles, community: ThreePiles, pile: PileIndex, bonus?: Card) {
   const cards = arrangement[`pile${pile}`]
   const center = community[`pile${pile}`]
-  if (cards.length !== (pile === 3 ? 5 : 3) || center.length !== 2) throw new Error('Invalid 3/3/5 pile or community size')
+  // กอง 3 รับได้ 4 หรือ 5 ใบ (มติลุงเยาะ 2026-12-05 — Rise Solo Match 1: AI ได้ไพ่ 3-3-4 ไม่เท่าผู้เล่น
+  // 3-3-5 ตั้งใจ) Duel ไม่เคยส่งไพ่ 4 ใบเข้ามาจริง เลยไม่กระทบพฤติกรรม Duel ที่ยังคง 5 ใบเป๊ะเหมือนเดิม
+  if ((pile === 3 ? (cards.length < 4 || cards.length > 5) : cards.length !== 3) || center.length !== 2) throw new Error('Invalid 3/3/5 pile or community size')
   if (bonus && pile !== 2) throw new Error('Auction bonus is G2 only')
   return pile === 2 ? evaluateSoloG2BestFive(cards, center, bonus) : evaluateBestFive([...cards, ...center])
 }

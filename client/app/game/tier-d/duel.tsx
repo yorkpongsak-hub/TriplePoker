@@ -236,6 +236,9 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
   const [swapArmed, setSwapArmed] = useState(false)
   const [doublePicking, setDoublePicking] = useState(false)
   const preRevealScoresRef = useRef<Record<string, number>>({})
+  // บั๊กเดียวกับ index.tsx (ดูคอมเมนต์ที่นั่น): handleContinue() synchronous ล้วน แตะซ้ำตอนจอค้างยิง
+  // handleContinue() ซ้ำด้วย state เดิมก่อน React commit จริง — reset ผ่าน effect ด้านล่างเท่านั้น
+  const continuingRef = useRef(false)
   const itemStock = usePlayerStore(state => state.profile?.tierDSolo.items)
   const tokens = usePlayerStore(state => state.profile?.tokens ?? 0)
   // currentWinStreak อ่านสดจาก store เสมอ (อัปเดตแล้วจริงภายใน completeLevel() ก่อนหน้านี้แล้ว) ใช้โชว์
@@ -265,11 +268,15 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
   // ของ index.tsx แต่ pattern/ชื่อ ref เดิมเก็บไว้เหมือนกันทุกจุด (seatIndex คงที่ 0 เสมอ)
   const opponentCount = opponentId ? 1 : 0
 
-  // Full System ตำแหน่งจริง (มติลุงเยาะ 2026-12-05) — พิกัดจริงบนจอของเด็ค/ไพ่กองกลาง 6 ใบ/กลุ่มไพ่ AI
-  // ต่อกอง/ไพ่มือผู้เล่น 11 ใบ วัดครั้งเดียวตอน mount (ตำแหน่ง UI ไม่ขยับข้ามดวล/เลเวล) แล้วใช้คำนวณ
-  // offset ของไพ่ลอยทั้งตอนแจก (deck→จริง) และตอนเก็บกลับหลังรู้ผลแพ้ชนะ (จริง→deck) ดู measureDealTargets
+  // Full System ตำแหน่งจริง (มติลุงเยาะ 2026-12-05) — พิกัดจริงบนจอของเด็ค/กองทิ้ง/ไพ่กองกลาง 6 ใบ/
+  // กลุ่มไพ่ AI ต่อกอง/ไพ่มือผู้เล่น 11 ใบ วัดครั้งเดียวตอน mount (ตำแหน่ง UI ไม่ขยับข้ามดวล/เลเวล) แล้วใช้
+  // คำนวณ offset ของไพ่ลอยทั้งตอนแจก (deck→จริง) และตอนเก็บกลับหลังรู้ผลแพ้ชนะ (จริง→discard) ดู
+  // measureDealTargets — deck/discard เป็นกองจริงที่โชว์ค้างอยู่เหนือชื่อผู้เล่นตลอดเกม (มติลุงเยาะ: ไพ่
+  // สำรับซ้าย+จำนวนที่เหลือ / ไพ่ที่เล่นไปแล้วกองขวา Top เดียวกัน ไม่ใช่ลอยคืนที่เดิมแบบเดิม) ไม่ต้องมี
+  // สำเนาพิกัด "ตอนแจกจริง" แยกอีกต่อไปเพราะไม่มี VFX คืนไพ่กลับตำแหน่งเดิมแล้ว
   const [dealTargets, setDealTargets] = useState<DealTargets | null>(null)
   const deckRef = useRef<View>(null)
+  const discardRef = useRef<View>(null)
   const communityRefs = useRef(new Map<string, any>())
   const aiRefs = useRef(new Map<string, any>())
   const handViewRef = useRef<PlayerHandViewHandle>(null)
@@ -281,7 +288,9 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
     const key = `${seatIndex}-${pileIndex}`
     if (ref) aiRefs.current.set(key, ref); else aiRefs.current.delete(key)
   }, [])
-  const measureDealTargets = useCallback((): Promise<DealTargets | null> => {
+  // skipPiles (มติลุงเยาะ 2026-12-05 — Full System recenter): กองที่เก็บกลับไปแล้วไม่มีโหนดให้วัดอีกต่อไป
+  // ข้ามไปเฉยๆ ไม่ถือเป็นพลาด ต่างจากตอน mount ที่ทุกกองต้องวัดได้ครบ (skipPiles ว่าง)
+  const measureDealTargets = useCallback((skipPiles: Set<0 | 1 | 2> = new Set()): Promise<DealTargets | null> => {
     const measureOne = (ref: any): Promise<Point | null> => new Promise(resolve => {
       if (!ref?.measureInWindow) { resolve(null); return }
       ref.measureInWindow((x: number, y: number, width: number, height: number) => resolve({ x: x + width / 2, y: y + height / 2 }))
@@ -289,8 +298,11 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
     return (async () => {
       const deck = await measureOne(deckRef.current)
       if (!deck) return null
+      const discard = await measureOne(discardRef.current)
+      if (!discard) return null
       const community: [Point[], Point[], Point[]] = [[], [], []]
       for (let p = 0; p < 3; p++) {
+        if (skipPiles.has(p as 0 | 1 | 2)) continue
         for (let c = 0; c < 2; c++) {
           const point = await measureOne(communityRefs.current.get(`${p}-${c}`))
           if (!point) return null
@@ -301,6 +313,7 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
       for (let s = 0; s < opponentCount; s++) {
         ai[s] = []
         for (let p = 0; p < 3; p++) {
+          if (skipPiles.has(p as 0 | 1 | 2)) { ai[s][p] = ZERO_POINT; continue }
           const point = await measureOne(aiRefs.current.get(`${s}-${p}`))
           if (!point) return null
           ai[s][p] = point
@@ -309,13 +322,16 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
       const handRaw = await handViewRef.current?.measureCards()
       if (!handRaw) return null
       const hand = handRaw.map(entry => ({ pi: entry.position.pi as 0 | 1 | 2, ci: entry.position.ci, x: entry.x + entry.width / 2, y: entry.y + entry.height / 2 }))
-      return { deck, community, ai, hand }
+      return { deck, discard, community, ai, hand }
     })()
   }, [opponentCount])
-  // วัดพิกัดจริงครั้งเดียวตอน mount (รอ 1 เฟรมให้ layout commit จริงก่อน) — retry กันพลาดจังหวะแรก
-  // ถ้าพลาดครบ 10 ครั้งค่อย fallback เป็นจุดเด็คล้วน (ดู offsetFromDeck) กันเกมค้างทั้งกระดานถ้าวัดพิกัด
-  // จริงไม่ได้เลยในอุปกรณ์แปลกๆ
+  // วัดพิกัดจริงตอน mount และทุกครั้งที่ dealTargets ถูกเคลียร์เป็น null — รอ 1 เฟรมให้ layout commit จริง
+  // ก่อน retry กันพลาดจังหวะแรก ถ้าพลาดครบ 10 ครั้งค่อย fallback เป็นจุดเด็คล้วน (ดู offsetFromDeck) กันเกม
+  // ค้างทั้งกระดานถ้าวัดพิกัดจริงไม่ได้เลยในอุปกรณ์แปลกๆ · บั๊กที่แก้: เดิม deps มีแค่ [measureDealTargets]
+  // ซึ่งเปลี่ยน reference ก็ต่อเมื่อ opponentCount เปลี่ยนเท่านั้น ถ้าเลเวล/แมตช์ใหม่มี AI จำนวนเท่าเดิม
+  // effect นี้จะไม่รันซ้ำเลย ทำให้ setDealTargets(null) ไม่มีผล จอไม่แจกไพ่ให้ค้างตลอด
   useEffect(() => {
+    if (dealTargets) return
     let cancelled = false
     let attempt = 0
     const tryMeasure = () => {
@@ -324,34 +340,36 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
         if (result) { setDealTargets(result); return }
         attempt += 1
         if (attempt < 10) setTimeout(tryMeasure, 60)
-        else setDealTargets({ deck: ZERO_POINT, community: [[], [], []], hand: [], ai: [] })
+        else setDealTargets({ deck: ZERO_POINT, discard: ZERO_POINT, community: [[], [], []], hand: [], ai: [] })
       })
     }
     const raf = requestAnimationFrame(tryMeasure)
     return () => { cancelled = true; cancelAnimationFrame(raf) }
-  }, [measureDealTargets])
+  }, [dealTargets, measureDealTargets])
   const dealEvents = useMemo(() => buildDealEvents(opponentCount), [opponentCount])
   const dealOffsets = useMemo<Point[] | null>(() => {
     if (!dealTargets) return null
     return dealEvents.map(event => offsetFromDeck(targetCenterFor(event, dealTargets), dealTargets.deck))
   }, [dealEvents, dealTargets])
+  // ไพ่ทุกใบของกองที่หงายจบ (ผู้เล่น + AI + กองกลาง ทั้งผู้ชนะและผู้แพ้) ลอยไปกองทิ้งทางขวา — ไม่ใช่กลับ
+  // เด็คทางซ้าย (มติลุงเยาะ 2026-12-05 แก้ไขรอบสอง: เด็ค=สำรับที่ยังไม่แจก กองทิ้ง=เล่นไปแล้ว คนละกอง)
   const buildRetireOffsets = useCallback((pile: TierDGameNumber): Point[] => {
     if (!dealTargets) return []
     const pi = (pile - 1) as 0 | 1 | 2
     const pileSize = TIER_D_PILE_SIZES[pi]
     const offsets: Point[] = []
-    for (let c = 0; c < 2; c++) offsets.push(offsetFromDeck(dealTargets.community[pi]?.[c] ?? null, dealTargets.deck))
+    for (let c = 0; c < 2; c++) offsets.push(offsetFromDeck(dealTargets.community[pi]?.[c] ?? null, dealTargets.discard))
     for (let c = 0; c < pileSize; c++) {
       const hit = dealTargets.hand.find(h => h.pi === pi && h.ci === c)
-      offsets.push(offsetFromDeck(hit ? { x: hit.x, y: hit.y } : null, dealTargets.deck))
+      offsets.push(offsetFromDeck(hit ? { x: hit.x, y: hit.y } : null, dealTargets.discard))
     }
     for (let s = 0; s < opponentCount; s++) {
-      const offset = offsetFromDeck(dealTargets.ai[s]?.[pi] ?? null, dealTargets.deck)
+      const offset = offsetFromDeck(dealTargets.ai[s]?.[pi] ?? null, dealTargets.discard)
       for (let c = 0; c < pileSize; c++) offsets.push(offset)
     }
     return offsets
   }, [dealTargets, opponentCount])
-  // ไพ่กองที่หงายรู้ผลแพ้ชนะแล้วไหลกลับกองแจก (มติลุงเยาะ 2026-12-05) — retiredPiles ซ่อนไพ่ของกองนั้น
+  // ไพ่กองที่หงายรู้ผลแพ้ชนะแล้วไหลไปกองทิ้ง (มติลุงเยาะ 2026-12-05) — retiredPiles ซ่อนไพ่ของกองนั้น
   // ถาวรจนจบดวล ดู effect ด้านล่างที่ trigger ตอน pileShowcase เคลียร์
   const [retiringPile, setRetiringPile] = useState<TierDGameNumber | null>(null)
   const [retireOffsets, setRetireOffsets] = useState<Point[] | null>(null)
@@ -359,8 +377,9 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
   const handledRetireRef = useRef(new Set<TierDGameNumber>())
   useEffect(() => {
     if (retiringPile === null || !retireOffsets) return
+    const finishedPile = retiringPile
     const timer = setTimeout(() => {
-      setRetiredPiles(prev => prev.includes(retiringPile) ? prev : [...prev, retiringPile])
+      setRetiredPiles(prev => prev.includes(finishedPile) ? prev : [...prev, finishedPile])
       setRetiringPile(null)
       setRetireOffsets(null)
     }, retireDurationFor(retireOffsets.length))
@@ -376,14 +395,48 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
     setRetireOffsets(buildRetireOffsets(pile))
     setRetiringPile(pile)
   }, [phase, resolution, pileShowcase, buildRetireOffsets])
+  // วัดพิกัดจริงซ้ำหลังกองไหนเก็บกลับไปแล้ว (มติลุงเยาะ 2026-12-05 — Full System recenter) กองที่เหลือ
+  // ขยับมากึ่งกลางแถวใหม่ตาม flex layout ต้องรอ 1 เฟรมให้ layout commit จริงก่อนค่อยวัด (length===3 =
+  // ทุกกองถูกเก็บหมดแล้ว ไม่มีอะไรเหลือให้วัดซ้ำ ข้ามไปเลย)
+  useEffect(() => {
+    if (retiredPiles.length === 0 || retiredPiles.length === 3) return
+    let cancelled = false
+    const skip = new Set(retiredPiles.map(p => (p - 1) as 0 | 1 | 2))
+    const raf = requestAnimationFrame(() => {
+      void measureDealTargets(skip).then(result => {
+        if (cancelled || !result) return
+        setDealTargets(result)
+      })
+    })
+    return () => { cancelled = true; cancelAnimationFrame(raf) }
+  }, [retiredPiles, measureDealTargets])
   const retiring = retiringPile !== null
-  const aiHiddenPiles = useMemo(() => [...(dealFlightDone ? [] : [0, 1, 2]), ...retiredPiles.map(p => p - 1)], [dealFlightDone, retiredPiles])
+  const aiHiddenPiles = useMemo(() => (dealFlightDone ? [] : [0, 1, 2]), [dealFlightDone])
+  // showcasePile (มติลุงเยาะ 2026-12-05 — บั๊ก "เห็นไพ่ใบเดียวกันซ้อน 2 ตำแหน่ง"): ระหว่าง WinnerHandShowcase
+  // ลอยกลางจอ ไพ่ของกองนั้นที่โต๊ะจริง (ทั้งมือ AI และมือผู้เล่น) ต้องซ่อนไปด้วยทันที ไม่ต้องรอ retire ทีหลัง
+  // เพราะ winnerCards ของ showcase คือไพ่ชุดเดียวกัน (ไม่รู้ล่วงหน้าว่าผู้ชนะเป็นผู้เล่นหรือ AI ฝั่งไหน จึง
+  // ซ่อนทั้งสองฝั่งไว้ก่อนเสมอ ปลอดภัยกว่า) — CommunityRow ซ่อนด้วย showcasePile prop ของตัวเองแยกไปแล้ว
+  // effectivelyHiddenPiles (มติลุงเยาะ 2026-12-05 รอบที่เก้า — บั๊กเดียวกับ index.tsx "ไพ่สวอปทันทีไม่จาง"):
+  // ถือ retiringPile เสมือน retired แล้วสำหรับ "จะโชว์ไพ่จริงไหม" เท่านั้น กันไพ่หงายจริงโผล่กลับมาแวบหนึ่ง
+  // ระหว่างที่ CardFlight กำลังลอยไปกองทิ้ง (ดู comment เต็มที่ index.tsx)
+  const effectivelyHiddenPiles = useMemo(
+    () => (retiringPile !== null && !retiredPiles.includes(retiringPile) ? [...retiredPiles, retiringPile] : retiredPiles),
+    [retiredPiles, retiringPile],
+  )
+  const aiOmitPiles = useMemo(() => {
+    const games = pileShowcase ? [...effectivelyHiddenPiles, pileShowcase.pile] : effectivelyHiddenPiles
+    return games.map(p => p - 1)
+  }, [effectivelyHiddenPiles, pileShowcase])
+  const handVisiblePiles = useMemo(() => [0, 1, 2].filter(pi => {
+    const game = (pi + 1) as TierDGameNumber
+    return !effectivelyHiddenPiles.includes(game) && game !== pileShowcase?.pile
+  }), [effectivelyHiddenPiles, pileShowcase])
   const handRevealState = useMemo(() => {
-    const emptyPiles = [...(dealFlightDone ? [] : [0, 1, 2]), ...retiredPiles.map(p => p - 1)]
+    const emptyPiles = dealFlightDone ? [] : [0, 1, 2]
     const hiddenPiles = dealIntroDone ? [] : [0, 1, 2].filter(pi => (pi + 1) > revealedThrough && (pi + 1) !== flippingPile)
     if (emptyPiles.length === 0 && hiddenPiles.length === 0 && flippingPile === null) return undefined
     return { hiddenPiles, flippingPile: flippingPile ? flippingPile - 1 : null, emptyPiles }
-  }, [dealFlightDone, dealIntroDone, retiredPiles, revealedThrough, flippingPile])
+  }, [dealFlightDone, dealIntroDone, revealedThrough, flippingPile])
 
   const legal = isTierDArrangementLegal(session, arrangement)
   const preReady = !session.state.arrangements[TIER_D_SOLO_HUMAN_ID]
@@ -501,7 +554,11 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
 
   // G3 ของดวลนี้ถูก Commit แล้ว — settle เดิมพันจริงผ่าน settleCurrentDuel() แล้วแยก 3 ทาง (ดูคอมเมนต์
   // หัว tierDDuelLocalRuntime.ts): แพ้ดวล = จบ Level ทันที / ชนะดวล 1-2 = เปิด TRADE / ชนะดวล 3 = จบ Level ชนะ
+  useEffect(() => { continuingRef.current = false }, [phase, resolution])
+
   const handleContinue = () => {
+    if (continuingRef.current) return
+    continuingRef.current = true
     // เคลียร์ showcase ของกองก่อนทันทีที่กดต่อ (ถ้ายังมีกองถัดไปจะตั้งใหม่ด้านล่าง ถ้าเป็น G3 สุดท้าย
     // จะไม่มีกองใหม่ให้ตั้ง ต้องเคลียร์ไว้ กัน overlay ของ G3 ค้างทับหน้า settle/trade ของดวลนี้)
     setPileShowcase(null)
@@ -547,6 +604,12 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
     setRetiringPile(null)
     setRetireOffsets(null)
     setRetiredPiles([])
+    // บั๊กเดียวกับ index.tsx's handleContinueToNextMatch (มติลุงเยาะ 2026-12-05 รอบที่เจ็ด): ตอนจบดวล
+    // ก่อนหน้า effect "recenter กองที่เหลือ" ทิ้ง dealTargets ไว้เป็นสแนปช็อตเก่าที่กอง 1-2 ไม่ถูกวัด
+    // (ว่าง/ZERO_POINT) ค่าค้างนี้ไหลเข้าดวลใหม่โดยไม่มีอะไร reset ทำให้ VFX แจกไพ่กอง 1-2 ของดวลใหม่ลอย
+    // ไปที่ (0,0) สัมพัทธ์เด็ค (อยู่บนสุดจอ) เห็นเป็นลอยขึ้นด้านบน — บังคับวัดพิกัดจริงใหม่หมดทุกครั้งเริ่ม
+    // ดวลใหม่เสมอ เหมือน handleNextLevel ด้านล่าง
+    setDealTargets(null)
     handledRetireRef.current.clear()
     setLevelElapsedMs(null)
     setSession({ ...session })
@@ -635,28 +698,34 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
                 score={session.state.scores[opponentId] ?? 0}
                 revealed={botRevealedCodes(session, opponentId)}
                 hiddenPiles={aiHiddenPiles}
+                omitPiles={aiOmitPiles}
                 registerPileRef={(pi, ref) => registerAiRef(0, pi, ref)}
               />
             )}
             <View style={styles.mainArea}>
-              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} metrics={{ cardW: 50, cardH: 72 }} revealedThrough={revealedThrough} flippingPile={flippingPile} dealt={dealFlightDone} retiredPiles={retiredPiles} registerCardRef={registerCommunityRef} />
+              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} metrics={{ cardW: 50, cardH: 72 }} revealedThrough={revealedThrough} flippingPile={flippingPile} dealt={dealFlightDone} retiredPiles={effectivelyHiddenPiles} showcasePile={pileShowcase?.pile ?? null} registerCardRef={registerCommunityRef} />
             </View>
           </View>
 
-          {!dealFlightDone && (
+          {!dealFlightDone && dealTargets && (
             <DealIntroOverlay
-              deckRef={deckRef}
+              deckAnchor={dealTargets.deck}
               events={dealOffsets}
               onComplete={() => setDealFlightDone(true)}
             />
           )}
-          {retiringPile !== null && retireOffsets && (
-            <PileRetireOverlay offsets={retireOffsets} />
+          {retiringPile !== null && retireOffsets && dealTargets && (
+            <PileRetireOverlay discardAnchor={dealTargets.discard} offsets={retireOffsets} />
           )}
+
+          <View style={styles.pileRow}>
+            <DeckStack ref={deckRef} count={session.state.drawPile.length} />
+            <DiscardStack ref={discardRef} hasCards={retiredPiles.length > 0} />
+          </View>
 
           <PlayerHud
             score={session.state.scores[TIER_D_SOLO_HUMAN_ID] ?? 0}
-            resultLabel={phase === 'revealed' && resolution && !pileShowcase && !retiring
+            resultLabel={phase === 'revealed' && resolution && !pileShowcase
               ? (resolution.winnerId
                   ? `${seatLabel(session, resolution.winnerId)} wins +${resolution.points} pts${resolution.bonusPoints ? ` (Triple Sweep +${resolution.bonusPoints})` : ''}${session.items.xX?.pile === resolution.game && resolution.winnerId === TIER_D_SOLO_HUMAN_ID ? ' (DOUBLED x2)' : ''}`
                   : 'No winner this pile')
@@ -730,6 +799,7 @@ function DuelTable({ initialSession, insetsTop, insetsBottom }: { initialSession
                 onCardPress={(pi, ci) => handleCardTap((pi + 1) as TierDGameNumber, ci)}
                 isVip={false}
                 revealState={handRevealState}
+                visiblePiles={handVisiblePiles}
               />
             </View>
           </View>
@@ -911,13 +981,14 @@ function ItemRail({ session, stock, swapArmed, doublePicking, onToggleSwap, onSh
 // --- Active opponent seat (Duel always shows exactly 1 AI — ต้นแบบขนาดไพ่เดี่ยว 50/72/-35, ดู
 // index.tsx's seatCardMetrics(1)) — รับ session เพื่อหา seat.bot.id จริง (มี suffix) มาจับคู่ avatar
 // boss ให้ตรง ไม่ใช่ aiConfigId/opponentId เปล่าๆ ที่เป็น seat id ธรรมดา ไม่ match prefix ได้
-function BotSeat({ session, opponentId, name, score, revealed, hiddenPiles, registerPileRef }: {
+function BotSeat({ session, opponentId, name, score, revealed, hiddenPiles, omitPiles, registerPileRef }: {
   session: TierDDuelSession
   opponentId: string
   name: string
   score: number
   revealed: string[]
   hiddenPiles?: number[]
+  omitPiles?: number[]
   registerPileRef?: (pileIndex: number, ref: any) => void
 }) {
   const seat = session.state.seats.find(s => s.id === opponentId)
@@ -930,7 +1001,7 @@ function BotSeat({ session, opponentId, name, score, revealed, hiddenPiles, regi
           <Text style={styles.seatScoreLine}>SCORE {score}</Text>
         </View>
       </View>
-      <BossHandRow revealed={revealed} showPileLabels={false} showFrame={false} cardW={50} cardH={72} overlap={-35} hiddenPiles={hiddenPiles} registerPileRef={registerPileRef} />
+      <BossHandRow revealed={revealed} showPileLabels={false} showFrame={false} cardW={50} cardH={72} overlap={-35} hiddenPiles={hiddenPiles} omitPiles={omitPiles} registerPileRef={registerPileRef} />
     </View>
   )
 }
@@ -963,16 +1034,23 @@ function PlayerHud({ score, resultLabel }: { score: number; resultLabel?: string
 // หงายทั้งหมดทีเดียว) ด้วยสถานะต่อกอง — กองที่ game<=revealedThrough หงายจริงแล้ว, game===flippingPile
 // กำลังพลิก 180° ด้วย AnimatedCardFlip ที่ตำแหน่ง/ขนาดเดียวกับการ์ดจริงเป๊ะ (ไม่ใช่ overlay ลอยแยกอีกต่อไป),
 // กองที่เหลือยังคว่ำเป็น CARD_BACK_IMG ปกติ — label+mission badge ยังโชว์ตามปกติ (ไม่ได้ spoil หน้าไพ่)
-function CommunityRow({ community, missions, metrics, revealedThrough = 3, flippingPile = null, dealt = true, retiredPiles = [], registerCardRef }: { community: TierDDuelSession['state']['communityPiles']; missions: Mission[]; metrics: { cardW: number; cardH: number }; revealedThrough?: 0 | 1 | 2 | 3; flippingPile?: TierDGameNumber | null; dealt?: boolean; retiredPiles?: TierDGameNumber[]; registerCardRef?: (pileIndex: number, cardIndex: number, ref: any) => void }) {
+function CommunityRow({ community, missions, metrics, revealedThrough = 3, flippingPile = null, dealt = true, retiredPiles = [], showcasePile = null, registerCardRef }: { community: TierDDuelSession['state']['communityPiles']; missions: Mission[]; metrics: { cardW: number; cardH: number }; revealedThrough?: 0 | 1 | 2 | 3; flippingPile?: TierDGameNumber | null; dealt?: boolean; retiredPiles?: TierDGameNumber[]; showcasePile?: TierDGameNumber | null; registerCardRef?: (pileIndex: number, cardIndex: number, ref: any) => void }) {
   const cardStyle = { width: metrics.cardW, height: metrics.cardH }
   const overlapStyle = { marginLeft: -Math.round(metrics.cardW * 0.34) }
   return (
     <View style={styles.communityRow}>
       {([1, 2, 3] as TierDGameNumber[]).map(game => {
+        // กองที่เก็บกลับไปแล้ว (retiredPiles) ไม่ render อะไรเลยทั้ง label/mission badge/ไพ่ (ไม่ใช่แค่
+        // ซ่อนรูป) ให้กองที่เหลือขยับมากึ่งกลางแถวเองผ่าน flex ของ communityRow (มติลุงเยาะ 2026-12-05 —
+        // Full System recenter) ต่างจาก !dealt (ก่อนแจก) ที่โหนดต้องยังอยู่ไว้ให้ registerCardRef วัดได้
+        // showcasePile (มติลุงเยาะ 2026-12-05 เพิ่ม): กองที่กำลังโชว์ WinnerHandShowcase อยู่ตอนนี้ ต้อง
+        // หายจากตำแหน่งจริงไปด้วยทันที (ไม่ต้องรอ retire ทีหลัง) เพราะไพ่กองกลางชุดนั้นย้ายไปแสดงเป็น
+        // centerCards ใน showcase แทนแล้ว เหลือไว้ทั้งคู่จะเห็นไพ่ชุดเดียวกันซ้อนกัน 2 ที่บนจอ
+        if (retiredPiles.includes(game) || game === showcasePile) return null
         const mission = missions.find(m => m.pile === game)
         const isFlipping = game === flippingPile
         const isRevealed = game <= revealedThrough
-        const isEmpty = !dealt || retiredPiles.includes(game)
+        const isEmpty = !dealt
         return (
         <View key={game} style={styles.communityPile}>
           <Text style={styles.communityLabel}>G{game}</Text>
@@ -1011,20 +1089,51 @@ function CommunityRow({ community, missions, metrics, revealedThrough = 3, flipp
   )
 }
 
-// ─── VFX แจกไพ่ตอนเริ่มดวล (มติลุงเยาะ 2026-12-05) ────────────────────────────────────────────────
-// Flow เหมือน Solo เป๊ะ (ดู index.tsx) ต่างแค่ seatCount ของ Duel คงที่ 1 เสมอ (AI คู่ดวลเดียว)
+// กองไพ่สำรับ (ยังไม่แจก) ถาวรเหนือ PlayerHud ฝั่งซ้าย (มติลุงเยาะ 2026-12-05 แก้ไขรอบสอง) — ref นี้คือ
+// deckRef ตัวเดียวกับที่ measureDealTargets วัดพิกัดจริงไปใช้เป็นต้นทาง VFX แจกไพ่ ตัวเลขใต้ภาพคือจำนวนไพ่
+// ที่เหลือจริงใน drawPile (session.state.drawPile.length) อัปเดตสดทุกครั้งที่แจกไพ่เพิ่ม
+const DeckStack = React.forwardRef<View, { count: number }>(function DeckStack({ count }, ref) {
+  return (
+    <View style={styles.pileStack}>
+      <View ref={ref} style={styles.pileStackCard}>
+        <Image source={CARD_BACK_IMG} style={styles.pileStackImage} resizeMode="cover" />
+      </View>
+      <Text style={styles.pileStackCount}>{count}</Text>
+    </View>
+  )
+})
+
+// กองไพ่ทิ้ง (เล่นไปแล้ว) ถาวรเหนือ PlayerHud ฝั่งขวา Top เดียวกับ DeckStack (มติลุงเยาะ 2026-12-05 แก้ไข
+// รอบสอง) — ref นี้คือ discardRef ที่ PileRetireOverlay ใช้เป็นปลายทาง VFX เก็บไพ่กลับ ซ่อนภาพไว้จนกว่าจะมี
+// กองแรกไหลมาถึง (hasCards=false) กัน node ว่างเปล่าถูก Android ตัดทิ้งจาก native tree จนวัดพิกัดไม่ได้ —
+// เว้น Image ไว้เสมอ แค่ opacity 0 ไม่ใช่ conditional render
+const DiscardStack = React.forwardRef<View, { hasCards: boolean }>(function DiscardStack({ hasCards }, ref) {
+  return (
+    <View style={styles.pileStack}>
+      <View ref={ref} style={styles.pileStackCard}>
+        <Image source={CARD_BACK_IMG} style={[styles.pileStackImage, { opacity: hasCards ? 1 : 0 }]} resizeMode="cover" />
+      </View>
+    </View>
+  )
+})
+
+// ─── VFX แจกไพ่/เก็บไพ่ตอนเริ่ม-จบแต่ละกอง (มติลุงเยาะ 2026-12-05 แก้ไขรอบสอง) ─────────────────────
+// Flow เหมือน Solo เป๊ะ (ดู index.tsx) ต่างแค่ seatCount ของ Duel คงที่ 1 เสมอ (AI คู่ดวลเดียว) — เด็ค
+// คว่ำ+จำนวนที่เหลือ (DeckStack) อยู่เหนือ PlayerHud ฝั่งซ้าย, กองทิ้ง (DiscardStack) อยู่แถวเดียวกันฝั่ง
+// ขวา ไพ่ที่หงายรู้ผลแล้วลอยไปกองทิ้งค้างอยู่ถาวร ไม่ใช่ลอยคืนที่เดิมแบบเดิมอีกแล้ว
 const DEAL_STAGGER_MS = 130
 const DEAL_FLIGHT_MS = 480
 const DEAL_SETTLE_MS = 140
-const DEAL_FADE_MS = 400
 const REVEAL_FLIP_MS = 650
 const REVEAL_PILE_GAP_MS = 850
-// ไพ่เก็บกลับกองหลังรู้ผลแพ้ชนะแต่ละกอง (มติลุงเยาะ 2026-12-05) — ไวกว่าตอนแจกเพราะเป็นแค่ VFX เก็บกวาด
+// ไพ่ไหลไปกองทิ้งหลังรู้ผลแพ้ชนะแต่ละกอง (มติลุงเยาะ 2026-12-05) — ไวกว่าตอนแจกเพราะเป็นแค่ VFX เก็บกวาด
 // จอ ไม่ต้องให้ผู้เล่นตามอ่านไพ่เหมือนตอนแจก
 const RETIRE_STAGGER_MS = 90
 const RETIRE_FLIGHT_MS = 420
 const RETIRE_SETTLE_MS = 80
-const RETIRE_FADE_MS = 320
+// ดูคอมเมนต์เดียวกันที่ tier-d/index.tsx — จำกัด wave stagger ไว้ที่ 8 กลุ่มกันปุ่ม "SEE MATCH RESULT"
+// หายนานขึ้นตามจำนวนไพ่แบบไม่มีเพดาน (มติลุงเยาะ 2026-12-05 — บั๊กปุ่มต้องกดหลายครั้ง)
+const RETIRE_MAX_STAGGER_STEPS = 8
 const TIER_D_PILE_SIZES: readonly [number, number, number] = [3, 3, 5]
 
 type Point = { x: number; y: number }
@@ -1051,9 +1160,11 @@ function buildDealEvents(seatCount: number): DealEvent[] {
 
 // พิกัดจริงบนจอ (window coords จาก measureInWindow) ของทุกช่องไพ่ — วัดครั้งเดียวตอนจอนี้ mount (ตำแหน่ง
 // UI ไม่ขยับระหว่างดวล/เลเวล วัดครั้งเดียวพอ ดู measureDealTargets ใน DuelTable) เก็บไว้ใช้ทั้งตอนแจก
-// (deck→ตำแหน่งจริง) และตอนเก็บไพ่กลับกองหลังรู้ผลแพ้ชนะ (ตำแหน่งจริง→deck)
+// (deck→ตำแหน่งจริง) และตอนไพ่ไหลไปกองทิ้งหลังรู้ผลแพ้ชนะ (ตำแหน่งจริง→discard) — deck/discard เป็นกอง
+// จริงที่โชว์ค้างอยู่เหนือ PlayerHud ตลอดเกม (มติลุงเยาะ 2026-12-05 แก้ไขรอบสอง) คนละจุดกัน ไม่ใช่กองเดียว
 type DealTargets = {
   deck: Point
+  discard: Point
   community: [Point[], Point[], Point[]]
   hand: { pi: 0 | 1 | 2; ci: number; x: number; y: number }[]
   ai: Point[][] // ai[seatIndex][pileIndex]
@@ -1068,53 +1179,61 @@ function targetCenterFor(event: DealEvent, targets: DealTargets): Point | null {
   return targets.ai[event.seatIndex]?.[event.pileIndex] ?? null
 }
 
-// จุดที่วัดไม่ได้ (พลาดพลั้ง/มือถือรุ่นแปลก) ให้ fallback เป็น offset 0 (ไพ่ใบนั้นแค่ fade ที่เด็ค ไม่ลอย
-// ไปไหน) ดีกว่าเกมค้างทั้งกระดาน
-function offsetFromDeck(point: Point | null, deck: Point): Point {
-  return point ? { x: point.x - deck.x, y: point.y - deck.y } : ZERO_POINT
+// จุดที่วัดไม่ได้ (พลาดพลั้ง/มือถือรุ่นแปลก) ให้ fallback เป็น offset 0 (ไพ่ใบนั้นแค่โผล่ที่จุดอ้างอิงเฉยๆ
+// ไม่ลอยไปไหน) ดีกว่าเกมค้างทั้งกระดาน — ใช้ร่วมกันทั้งอ้างอิงจากเด็ค (ตอนแจก) และกองทิ้ง (ตอนเก็บไพ่)
+function offsetFromDeck(point: Point | null, anchor: Point): Point {
+  return point ? { x: point.x - anchor.x, y: point.y - anchor.y } : ZERO_POINT
 }
 
-// การ์ดลอย 1 ใบ ใช้ร่วมกันทั้งตอนแจก (fromOffset={0,0}→toOffset จริง, fadeIn ตอนออกจากเด็ค) และตอนเก็บ
-// กลับ (fromOffset จริง→toOffset={0,0}, จางออกตอนถึงเด็คแทน ไม่ fadeIn ตอนเริ่ม เพราะไพ่เปิดอยู่แล้ว)
-function CardFlight({ delay, fromOffset, toOffset, fadeIn, flightMs, settleMs, fadeMs }: {
-  delay: number; fromOffset: Point; toOffset: Point; fadeIn: boolean
-  flightMs: number; settleMs: number; fadeMs: number
+// การ์ดลอย 1 ใบ — anchor คือตำแหน่งจริงบนจอของกองอ้างอิง (เด็คตอนแจก/กองทิ้งตอนเก็บไพ่) ที่ fromOffset/
+// toOffset เป็นค่าสัมพัทธ์จากจุดนั้น ค้างที่ opacity 1 ตรงปลายทางเสมอ (ไม่ fade ออกแล้วทั้งคู่ — มติ
+// ลุงเยาะ 2026-12-05 แก้ไขรอบสอง: กองทิ้งเป็นกองจริงที่โชว์ค้างอยู่ ไพ่ที่ไหลไปถึงจึงต้องอยู่ต่อ ไม่หาย)
+// appear=true (ตอนแจก) เริ่มที่ opacity 0 แล้ว fade เข้า, appear=false (ตอนไหลไปกองทิ้ง) ก็ fade-in จาง
+// 0→1 เหมือนกัน (มติลุงเยาะ 2026-12-05 รอบที่เก้า — บั๊กเดียวกับ index.tsx "ไพ่สวอปทันทีไม่จาง" ไพ่หงาย
+// จริงบนโต๊ะถูกซ่อนต่อเนื่องแล้วด้วย effectivelyHiddenPiles จุดนั้นว่างเปล่าพอดีตอนนี้เริ่ม ให้การ์ด-แบ็ค
+// fade-in ขณะยังนิ่งก่อนค่อยลอย ไม่ใช่โผล่เต็มทันทีเหมือนเดิม) — ทั้งสองกรณี unmount ตอนโหนดจริง (การ์ดที่
+// แจกแล้ว/กองทิ้งสะสม) เข้ามาแทนที่สนิทพอดี ไม่มีช่วงที่ค้างเห็นซ้อนกัน
+const RETIRE_FADE_IN_MS = 180
+function CardFlight({ delay, anchor, fromOffset, toOffset, appear, flightMs, settleMs }: {
+  delay: number; anchor: Point; fromOffset: Point; toOffset: Point; appear: boolean
+  flightMs: number; settleMs: number
 }) {
   const motion = useRef(new Animated.Value(0)).current
+  const retireFadeIn = useRef(new Animated.Value(0)).current
   useEffect(() => {
     const animation = Animated.sequence([
       Animated.delay(delay),
+      ...(appear ? [] : [Animated.timing(retireFadeIn, { toValue: 1, duration: RETIRE_FADE_IN_MS, useNativeDriver: true })]),
       Animated.timing(motion, { toValue: 1, duration: flightMs, useNativeDriver: true }),
       Animated.delay(settleMs),
-      Animated.timing(motion, { toValue: 2, duration: fadeMs, useNativeDriver: true }),
     ])
     animation.start()
     return () => animation.stop()
-  }, [delay, motion, fromOffset.x, fromOffset.y, toOffset.x, toOffset.y, flightMs, settleMs, fadeMs])
-  const translateX = motion.interpolate({ inputRange: [0, 1, 2], outputRange: [fromOffset.x, toOffset.x, toOffset.x] })
-  const translateY = motion.interpolate({ inputRange: [0, 1, 2], outputRange: [fromOffset.y, toOffset.y, toOffset.y] })
-  const opacity = fadeIn
-    ? motion.interpolate({ inputRange: [0, .15, 1, 2], outputRange: [0, 1, 1, 0] })
-    : motion.interpolate({ inputRange: [0, 1, 2], outputRange: [1, 1, 0] })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [delay, motion, retireFadeIn, appear, fromOffset.x, fromOffset.y, toOffset.x, toOffset.y, flightMs, settleMs])
+  const translateX = motion.interpolate({ inputRange: [0, 1], outputRange: [fromOffset.x, toOffset.x] })
+  const translateY = motion.interpolate({ inputRange: [0, 1], outputRange: [fromOffset.y, toOffset.y] })
+  const opacity = appear ? motion.interpolate({ inputRange: [0, .15, 1], outputRange: [0, 1, 1] }) : retireFadeIn
   return (
-    <Animated.View style={[styles.dealFlightCard, { opacity, transform: [{ translateX }, { translateY }] }]}>
+    <Animated.View style={[styles.dealFlightCard, { top: anchor.y - 21, left: anchor.x - 15, opacity, transform: [{ translateX }, { translateY }] }]}>
       <Image source={CARD_BACK_IMG} style={styles.dealFlightImage} resizeMode="cover" />
     </Animated.View>
   )
 }
 
 function retireDurationFor(offsetCount: number): number {
-  return offsetCount * RETIRE_STAGGER_MS + RETIRE_FLIGHT_MS + RETIRE_SETTLE_MS + RETIRE_FADE_MS
+  return Math.min(offsetCount, RETIRE_MAX_STAGGER_STEPS) * RETIRE_STAGGER_MS + RETIRE_FADE_IN_MS + RETIRE_FLIGHT_MS + RETIRE_SETTLE_MS
 }
 
-// Phase A เท่านั้น (เด็ค+ไพ่ลอย) — deckRef ให้ parent วัดพิกัดจริงของเด็คเอง, events เป็น offset จริงที่
-// parent คำนวณมาให้แล้ว (null = ยังวัดพิกัดไม่ครบ จอมีแต่เด็คเปล่าๆ ไม่มีไพ่ลอยเลยสักใบ ไม่เริ่มจับเวลา
-// Phase A จนกว่าจะพร้อม) — Phase B (พลิกหงาย) พลิกการ์ดจริงที่ CommunityRow/PlayerHandView ตรงตำแหน่ง/
-// ขนาดเดียวกับตอนเล่นจริงแยกไปอยู่ที่ useDealReveal ด้านล่าง ไม่ใช่ overlay ลอยแยกอีกต่อไป
-function DealIntroOverlay({ deckRef, events, onComplete }: { deckRef: React.Ref<View>; events: Point[] | null; onComplete: () => void }) {
+// Phase A เท่านั้น (ไพ่ลอยออกจากเด็ค) — deckAnchor คือพิกัดจริงของกองไพ่สำรับถาวร (DeckStack) ที่ parent
+// วัดมาให้แล้ว, events เป็น offset จริงที่ parent คำนวณมาให้แล้ว (null = ยังวัดพิกัดไม่ครบ ไม่มีไพ่ลอยเลย
+// สักใบ ไม่เริ่มจับเวลา Phase A จนกว่าจะพร้อม) — Phase B (พลิกหงาย) พลิกการ์ดจริงที่ CommunityRow/
+// PlayerHandView ตรงตำแหน่ง/ขนาดเดียวกับตอนเล่นจริงแยกไปอยู่ที่ useDealReveal ด้านล่าง ไม่ใช่ overlay
+// ลอยแยกอีกต่อไป
+function DealIntroOverlay({ deckAnchor, events, onComplete }: { deckAnchor: Point; events: Point[] | null; onComplete: () => void }) {
   useEffect(() => {
     if (!events) return
-    const phaseADuration = events.length * DEAL_STAGGER_MS + DEAL_FLIGHT_MS + DEAL_SETTLE_MS + DEAL_FADE_MS
+    const phaseADuration = events.length * DEAL_STAGGER_MS + DEAL_FLIGHT_MS + DEAL_SETTLE_MS
     const doneTimer = setTimeout(onComplete, phaseADuration)
     return () => clearTimeout(doneTimer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1122,22 +1241,22 @@ function DealIntroOverlay({ deckRef, events, onComplete }: { deckRef: React.Ref<
 
   return (
     <View pointerEvents="none" style={styles.dealLayer}>
-      <View ref={deckRef} style={styles.dealDeck}><Image source={CARD_BACK_IMG} style={styles.dealDeckCard} resizeMode="cover" /></View>
       {events?.map((offset, index) => (
-        <CardFlight key={index} delay={index * DEAL_STAGGER_MS} fromOffset={ZERO_POINT} toOffset={offset} fadeIn flightMs={DEAL_FLIGHT_MS} settleMs={DEAL_SETTLE_MS} fadeMs={DEAL_FADE_MS} />
+        <CardFlight key={index} delay={index * DEAL_STAGGER_MS} anchor={deckAnchor} fromOffset={ZERO_POINT} toOffset={offset} appear flightMs={DEAL_FLIGHT_MS} settleMs={DEAL_SETTLE_MS} />
       ))}
     </View>
   )
 }
 
-// เก็บไพ่กลับกองหลังรู้ผลแพ้ชนะแต่ละกอง (มติลุงเยาะ 2026-12-05) — ไพ่ทุกใบของกองที่หงายจบ (ผู้เล่น + AI
-// + กองกลาง) ไหลจากตำแหน่งจริงกลับไปซ้อนใต้เด็ค แล้วจางหายไป ให้จอสะอาดขึ้นทีละกอง (ดู
-// buildRetireOffsets/retiringPile ใน DuelTable — offsets คำนวณจาก dealTargets ตัวเดียวกับตอนแจก)
-function PileRetireOverlay({ offsets }: { offsets: Point[] }) {
+// ไพ่ไหลไปกองทิ้งหลังรู้ผลแพ้ชนะแต่ละกอง (มติลุงเยาะ 2026-12-05 แก้ไขรอบสอง) — ไพ่ทุกใบของกองที่หงายจบ
+// (ผู้เล่น + AI + กองกลาง ทั้งผู้ชนะและผู้แพ้) ลอยจากตำแหน่งจริงไปกองทิ้ง (DiscardStack) ทางขวา แล้วค้าง
+// อยู่ที่นั่นถาวร (ไม่ fade ออกแล้ว — เป็นกองจริงที่สะสมเพิ่มขึ้นทุกกอง ดู buildRetireOffsets/retiringPile
+// ใน DuelTable — offsets คำนวณจาก dealTargets.discard ตัวเดียวกันทุกกอง)
+function PileRetireOverlay({ discardAnchor, offsets }: { discardAnchor: Point; offsets: Point[] }) {
   return (
     <View pointerEvents="none" style={styles.dealLayer}>
       {offsets.map((offset, index) => (
-        <CardFlight key={index} delay={index * RETIRE_STAGGER_MS} fromOffset={offset} toOffset={ZERO_POINT} fadeIn={false} flightMs={RETIRE_FLIGHT_MS} settleMs={RETIRE_SETTLE_MS} fadeMs={RETIRE_FADE_MS} />
+        <CardFlight key={index} delay={Math.min(index, RETIRE_MAX_STAGGER_STEPS - 1) * RETIRE_STAGGER_MS} anchor={discardAnchor} fromOffset={offset} toOffset={ZERO_POINT} appear={false} flightMs={RETIRE_FLIGHT_MS} settleMs={RETIRE_SETTLE_MS} />
       ))}
     </View>
   )
@@ -1277,7 +1396,9 @@ const styles = StyleSheet.create({
   seatScoreLine: { color: GREEN_HI, fontSize: 10, fontWeight: '900' },
   playerHudRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, marginBottom: 2, flexWrap: 'wrap' },
 
-  communityRow: { flexDirection: 'row', justifyContent: 'center', gap: 16, marginTop: 10 },
+  // มติลุงเยาะ 2026-12-05 แก้ไขรอบสอง: เลื่อนกองกลางลงอีก 20px (10→30) กันชิดมือ AI ที่ขยับสูงขึ้นมา
+  // เพราะมี pileRow (กองสำรับ/กองทิ้ง) เพิ่มเข้ามาเหนือ PlayerHud แล้วพื้นที่ tableContent เหลือน้อยลง
+  communityRow: { flexDirection: 'row', justifyContent: 'center', gap: 16, marginTop: 30 },
   communityPile: { alignItems: 'center' },
   communityLabel: { color: GOLD_ALT, fontSize: 10, fontWeight: '800', marginBottom: 3 },
   missionBadge: { color: GREEN_HI, fontSize: 8, fontWeight: '800', marginBottom: 3, maxWidth: 76, textAlign: 'center' },
@@ -1306,12 +1427,18 @@ const styles = StyleSheet.create({
   handArea: {},
   actionBar: { alignItems: 'center', paddingTop: 8, paddingHorizontal: 20 },
 
-  // VFX แจกไพ่ตอนเริ่มดวล (ดู DealIntroOverlay) — เด็ค+ไพ่ลอยเป็น absoluteFill ซ้อนบนโต๊ะทั้งหมด
-  dealLayer: { ...StyleSheet.absoluteFill, zIndex: 65, elevation: 65, alignItems: 'center' },
-  dealDeck: { position: 'absolute', top: '50%', marginTop: -21, left: '50%', marginLeft: -15 },
-  dealDeckCard: { width: 30, height: 42, borderRadius: 4, borderWidth: 1, borderColor: 'rgba(255,215,106,.6)' },
-  dealFlightCard: { position: 'absolute', top: '50%', marginTop: -21, left: '50%', marginLeft: -15 },
+  // VFX แจกไพ่/เก็บไพ่ (ดู DealIntroOverlay/PileRetireOverlay) — ไพ่ลอยเป็น absoluteFill ซ้อนบนโต๊ะทั้งหมด
+  dealLayer: { ...StyleSheet.absoluteFill, zIndex: 65, elevation: 65 },
+  // top/left ของการ์ดลอยจริงๆ set สดจาก anchor ที่ CardFlight ได้รับมา (ดู app/game/tier-d/duel.tsx's
+  // CardFlight) — ที่เหลือใน style นี้แค่ position/ขนาดภาพเฉยๆ
+  dealFlightCard: { position: 'absolute' },
   dealFlightImage: { width: 30, height: 42, borderRadius: 4 },
+  // แถวกองไพ่สำรับ(ซ้าย)/กองทิ้ง(ขวา) ถาวรเหนือ PlayerHud (มติลุงเยาะ 2026-12-05 แก้ไขรอบสอง)
+  pileRow: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 18, marginBottom: 4 },
+  pileStack: { alignItems: 'center', width: 36 },
+  pileStackCard: { width: 30, height: 42, borderRadius: 4, borderWidth: 1, borderColor: 'rgba(255,215,106,.6)' },
+  pileStackImage: { width: 30, height: 42, borderRadius: 4 },
+  pileStackCount: { marginTop: 2, color: GOLD_ALT, fontSize: 11, fontWeight: '800' },
 
   levelFailedBanner: { color: RED, fontSize: 17, fontWeight: '800', textAlign: 'center', marginBottom: 12 },
   overlayButtonGap: { marginTop: 8 },

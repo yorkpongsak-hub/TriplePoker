@@ -11,6 +11,8 @@ export function playJackpotFanfare(): void { audio.play(AudioEvent.TRIPLE_SWEEP_
 export function playMatchWin(): void { audio.play(AudioEvent.MATCH_WIN) }
 // A normal pile reveal must never sound like a Boss entrance.
 export function playBossPileWinThunder(): void { audio.play(AudioEvent.ACTION_COMPLETED) }
+/** "You Win" voice line — เฉพาะตอนผู้เล่นเป็นคนชนะกองนั้น (ตามธรรมเนียมเดียวกับ Stack mode's PILE_WIN) */
+export function playPileWinVoice(): void { audio.play(AudioEvent.PILE_WIN) }
 export function playCardShuffle(): void { audio.play(AudioEvent.CARD_SHUFFLE) }
 export function playCardReveal(): void { audio.play(AudioEvent.CARD_REVEAL) }
 export function playPokerChip(): void { audio.play(AudioEvent.TOKEN_REWARD) }

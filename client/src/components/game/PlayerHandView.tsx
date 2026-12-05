@@ -249,7 +249,10 @@ const FreeCard: React.FC<{
       winning && styles.cardWin,
       { zIndex },
       dragStyle,
-      revealPhase === 'empty' && styles.cardEmpty,
+      // flipping ก็ต้องลบพื้นหลังครีม+กรอบทองของ styles.card ทิ้งเหมือน empty (มติลุงเยาะ 2026-12-05 —
+      // บั๊ก: ไพ่มือตอนหงาย 180° มีพื้นหลังสีขาวเหลืออยู่ที่มุม/ระหว่างหมุน ต่างจากไพ่กองกลางที่ไม่มี wrapper
+      // นี้เลย) AnimatedCardFlip มีพื้นหลัง/กรอบเป็นของตัวเองแล้วทั้งตอนคว่ำ(CARD_BACK_IMG)และหงาย(Card)
+      (revealPhase === 'empty' || revealPhase === 'flipping') && styles.cardEmpty,
     ]}
   >
     {revealPhase === 'empty'

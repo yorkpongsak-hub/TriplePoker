@@ -17,6 +17,9 @@
 
 import {
   createTierDLevel,
+  dealTierDSoloMatch2,
+  tierDRiseTwoMatchActive,
+  tierDRiseLastMatchNumber,
   submitTierDArrangement,
   submitTierDUndoArrangement,
   swapTierDHandCard,
@@ -43,14 +46,18 @@ export const TIER_D_SOLO_HUMAN_ID = 'local-player'
 export type TierDSoloSession = {
   state: TierDLevelState
   currentGame: TierDGameNumber
+  // Full System (มติลุงเยาะ 2026-12-05, แก้ไขรอบสอง): League AI 1 ตัว = 2 แมตซ์/เลเวล (ดู
+  // dealTierDSoloMatch2) · League AI 2-3 ตัว = 3 แมตซ์/เลเวลเหมือนเดิม (ไพ่ไม่พอแจกแมตช์ 2 แบบใหม่ —
+  // ดู tierDRiseTwoMatchActive/tierDRiseLastMatchNumber ใน engine/tierDSolo.ts)
   matchNumber: 1 | 2 | 3
-  /** รวมคะแนนของ 3 Match ใน Level เดียวกัน (แยกจาก state.scores ที่เป็นแค่ Match ปัจจุบัน) */
+  /** รวมคะแนนของทุก Match ใน Level เดียวกัน (แยกจาก state.scores ที่เป็นแค่ Match ปัจจุบัน) */
   cumulativeScores: Record<string, number>
   items: MatchItemState
   committedThrough: number
   levelStartedAt: number
-  /** Post-match Analysis ของ Match ที่จบไปแล้วใน Level นี้ (สูงสุด 3 — ดู finishMatch) ฟรีให้ทุกคน
-   * ไม่ gate VIP แล้ว (มติลุงเยาะ 2026-12-04 — v1.0 ออฟไลน์ไม่มี concept VIP/login อยู่แล้ว) */
+  /** Post-match Analysis ของ Match ที่จบไปแล้วใน Level นี้ (สูงสุด 2 หรือ 3 ตาม tierDRiseLastMatchNumber
+   * — ดู finishMatch) ฟรีให้ทุกคน ไม่ gate VIP แล้ว (มติลุงเยาะ 2026-12-04 — v1.0 ออฟไลน์ไม่มี concept
+   * VIP/login อยู่แล้ว) */
   analysisSnapshots: TierDMatchAnalysis[]
 }
 
@@ -115,6 +122,40 @@ export function prefetchTierDSoloLevel(random: () => number = Math.random): void
 /** ล้าง cache ที่ prefetch ไว้ — ใช้กันเทสชุดต่างๆ เห็น cache ค้างจากเคสก่อนหน้า */
 export function clearTierDSoloPrefetch(): void {
   prefetchedSession = null
+}
+
+// เก็บ state ของ Match ถัดไปใน Level เดียวกัน (ตั้งแต่มติลุงเยาะ 2026-12-05 — ทั้งเส้นทาง 2 แมตซ์
+// (League AI 1 ตัว, dealTierDSoloMatch2) และเส้นทางเดิม 3 แมตซ์ (League AI 2-3 ตัว, freshMatchState))
+// ที่คำนวณล่วงหน้าไว้ — คนละช่องกับ prefetchedSession ด้านบน (นั่นคือ Level ถัดไป) บั๊กที่พบ 2026-12-05:
+// finishMatch() เดิมเรียก freshMatchState()→createTierDLevel() (AI arrangement search เดียวกัน หนักขึ้น
+// ตาม level) สดตอนกดปุ่ม "SEE MATCH RESULT" ตรงๆ ไม่มี prefetch คุมเหมือนตอนขึ้น Level ใหม่เลย ทำให้จอ
+// ค้างยาวหลังกดปุ่ม — มิติเดียวกับที่ prefetchTierDSoloLevel แก้ไปแล้วแต่ไม่ครอบคลุม Match ถัดไปไว้ด้วย
+let prefetchedNextMatchState: { level: number; matchNumber: 2 | 3; comboBotId?: string; state: TierDLevelState } | null = null
+
+/** คำนวณ state ของ Match ถัดไปใน Level เดียวกันล่วงหน้า (เรียกตอน G3 ของ Match ปัจจุบันหงายผลแล้ว ผ่าน
+ * InteractionManager ระหว่างที่ผู้เล่นยังดู WinnerHandShowcase/retire VFX อยู่ — มีเวลาหลายวินาทีให้
+ * คำนวณเสร็จก่อนปุ่ม "SEE MATCH RESULT" จะโผล่เสมอ) ไม่มีผลถ้าเป็นแมตช์สุดท้ายของ Level แล้ว (ไม่มี
+ * "Match ถัดไป" ให้ prefetch — จบ Level ไปใช้ prefetchTierDSoloLevel ที่มีอยู่แล้วแทน) */
+export function prefetchTierDSoloNextMatch(session: TierDSoloSession, random: () => number = Math.random): void {
+  const level = session.state.level
+  const lastMatch = tierDRiseLastMatchNumber(level)
+  if (session.matchNumber >= lastMatch) return
+  const nextMatchNumber = (session.matchNumber + 1) as 2 | 3
+  const comboBotId = session.state.comboBotId
+  if (prefetchedNextMatchState && prefetchedNextMatchState.level === level && prefetchedNextMatchState.matchNumber === nextMatchNumber && prefetchedNextMatchState.comboBotId === comboBotId) return
+  let state: TierDLevelState
+  if (tierDRiseTwoMatchActive(level)) {
+    state = dealTierDSoloMatch2(session.state, random)
+  } else {
+    state = freshMatchState(level, random, comboBotId)
+    state.missionStreak = session.state.missionStreak
+  }
+  prefetchedNextMatchState = { level, matchNumber: nextMatchNumber, comboBotId, state }
+}
+
+/** ล้าง cache ที่ prefetch ไว้ — ใช้กันเทสชุดต่างๆ เห็น cache ค้างจากเคสก่อนหน้า (เหมือน clearTierDSoloPrefetch) */
+export function clearTierDSoloNextMatchPrefetch(): void {
+  prefetchedNextMatchState = null
 }
 
 export function submitArrangement(session: TierDArrangeSession, arrangement: TierDArrangement): void {
@@ -214,13 +255,26 @@ export function finishMatch(session: TierDSoloSession, random: () => number = Ma
   }
   session.analysisSnapshots.push(analyzeTierDCompletedMatch(session.state, TIER_D_SOLO_HUMAN_ID, session.matchNumber, knownTierDOpponentsBeforeReveal(session.state)))
 
-  if (session.matchNumber < 3) {
-    const nextState = freshMatchState(session.state.level, random, session.state.comboBotId)
-    nextState.missionStreak = session.state.missionStreak
+  const level = session.state.level
+  const lastMatch = tierDRiseLastMatchNumber(level)
+  if (session.matchNumber < lastMatch) {
+    const nextMatchNumber = (session.matchNumber + 1) as 2 | 3
+    const comboBotId = session.state.comboBotId
+    const usePrefetched = prefetchedNextMatchState
+      && prefetchedNextMatchState.level === level
+      && prefetchedNextMatchState.matchNumber === nextMatchNumber
+      && prefetchedNextMatchState.comboBotId === comboBotId
+    // dealTierDSoloMatch2 สืบทอด missionStreak/community/seats/comboBotId จาก session.state เดิมให้แล้ว
+    // ภายในตัว (ดู comment ที่ฟังก์ชัน) ไม่ต้อง copy ซ้ำเหมือน freshMatchState ด้านล่าง (League AI 2-3
+    // ตัว, ไพ่ไม่พอแจกแมตช์ 2 แบบใหม่ — ยังใช้โครงสร้างเดิม 3 แมตซ์/เลเวล แจกใหม่สมมาตรทุกแมตช์)
+    const nextState = usePrefetched ? prefetchedNextMatchState!.state
+      : tierDRiseTwoMatchActive(level) ? dealTierDSoloMatch2(session.state, random)
+      : (() => { const s = freshMatchState(level, random, comboBotId); s.missionStreak = session.state.missionStreak; return s })()
+    prefetchedNextMatchState = null
     const nextSession: TierDSoloSession = {
       state: nextState,
       currentGame: 1,
-      matchNumber: (session.matchNumber + 1) as 1 | 2 | 3,
+      matchNumber: nextMatchNumber,
       cumulativeScores: session.cumulativeScores,
       items: newMatchItemState(),
       committedThrough: 0,

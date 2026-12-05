@@ -32,6 +32,10 @@ export interface BossHandRowProps {
   // Rise deal/retire VFX (มติลุงเยาะ 2026-12-05): กอง pi (0-indexed) ที่อยู่ใน hiddenPiles จะไม่ render
   // ไพ่เลยสักใบ (ไม่ใช่คว่ำ) — opt-in ล้วน (ไม่ส่ง = พฤติกรรมเดิมทุกประการทุก Tier ที่ใช้ component นี้)
   hiddenPiles?: number[]
+  // กอง pi (0-indexed) ที่เก็บกลับไปแล้ว — ไม่ render โหนดกองนั้นเลยทั้งก้อน (ต่างจาก hiddenPiles ที่ยัง
+  // คงโหนดไว้แค่ไม่โชว์ไพ่) ให้กองที่เหลือขยับมากึ่งกลางแถวเองผ่าน flex ของ frame (มติลุงเยาะ 2026-12-05 —
+  // Full System recenter) opt-in ล้วนเหมือนกัน
+  omitPiles?: number[]
   // ให้ parent ขอพิกัดจริงของกอง pi (0-indexed) ทั้งกลุ่ม ใช้คำนวณปลายทาง/ต้นทางของไพ่ลอย VFX
   registerPileRef?: (pi: number, ref: any) => void
 }
@@ -48,12 +52,14 @@ const BossHandRow: React.FC<BossHandRowProps> = ({
   showPileLabels = true,
   showFrame = true,
   hiddenPiles = [],
+  omitPiles = [],
   registerPileRef,
 }) => {
   // offset เริ่มต้นของแต่ละกองใน array revealed แบบ flatten
   const startIdx = [0, pileSizes[0], pileSizes[0] + pileSizes[1]]
 
   const pile = (cnt:number, pi:number) => {
+    if (omitPiles.includes(pi)) return null
     const hidden = hiddenPiles.includes(pi)
     return (
         <View key={pi} ref={(ref: any) => registerPileRef?.(pi, ref)} style={styles.pileGroup}>

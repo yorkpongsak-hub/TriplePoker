@@ -1,5 +1,5 @@
 import { AI_CONFIGS, FOUR_GODS, type AIConfig } from './aiEngine'
-import { assertCardZones, evaluateSharedPile, isSharedArrangementFoul } from './sharedCardRules'
+import { evaluateSharedPile, isSharedArrangementFoul } from './sharedCardRules'
 import { createDeck, shuffleDeck, type Card } from './deck'
 import { compareHands, evaluateBestFive, evaluateSoloG2BestFive, type BestFiveResult } from './handEvaluator'
 import { TIER_D_PILE_BASE_SCORES, getCurrentLeague, tierDBotCountForLevel, type LeagueId } from './tierDLeague'
@@ -136,6 +136,21 @@ export function tierDBotCount(level: number): number {
   return tierDBotCountForLevel(level)
 }
 
+/** Full System (มติลุงเยาะ 2026-12-05 รอบสอง — แก้ไขมติแรกบางส่วน): การลดเหลือ 2 แมตช์/เลเวลของ Rise
+ * Solo (deal ครั้งเดียว, แมตช์ 1 ให้ AI 3-3-4) ใช้ได้เฉพาะ League ที่มี AI 1 ตัวเท่านั้น — League ที่มี
+ * AI 2-3 ตัว ไพ่ไม่พอแจกแมตช์ 2 แบบใหม่จริง (ตรวจแล้ว: AI 2 ตัวเหลือ 15 ใบ ต้องการ 33 / AI 3 ตัวเหลือ 5
+ * ใบ ต้องการ 44 ทั้งคู่ไม่พอ) League เหล่านี้ตกกลับไปใช้โครงสร้างเดิมก่อนมติ 2026-12-05 คือ 3 แมตช์/เลเวล
+ * แจกไพ่ใหม่สมมาตร 11 ใบทุกที่นั่งทุกแมตช์ (ดู freshMatchState ใน tierDSoloLocalRuntime.ts) */
+export function tierDRiseTwoMatchActive(level: number): boolean {
+  return !tierDDuelActive(level) && tierDBotCount(level) === 1
+}
+
+/** แมตช์สุดท้ายของ Level นี้ — 2 สำหรับ Rise Solo League AI ตัวเดียว (ดู tierDRiseTwoMatchActive) หรือ 3
+ * สำหรับ League ที่มี AI 2-3 ตัว (โครงสร้างเดิม) — ใช้เฉพาะ Rise Solo (level<1000) เท่านั้น */
+export function tierDRiseLastMatchNumber(level: number): 2 | 3 {
+  return tierDRiseTwoMatchActive(level) ? 2 : 3
+}
+
 /** League-capped level bands; AI strength never grows beyond Mythic skill 5. */
 export function tierDDifficulty(level: number): TierDDifficulty {
   assertLevel(level)
@@ -183,9 +198,16 @@ export function createTierDLevel(level: number, humanId: string, random: () => n
   const missions = lockedRules?.missions ?? riseSelection?.missions ?? generateMissions(level, random)
   const openChallenge = tierDDuelActive(level) ? undefined : level > 1000 && lockedRules && 'openChallenge' in lockedRules ? lockedRules.openChallenge : generateOpenChallenge(level, random)
   const guidedRevealPiles: TierDGameNumber[] = lockedRules?.guidedRevealPiles ?? (level <= 20 ? [1, 2, 3] : level <= 40 ? [1, 2] : level <= 50 ? [1] : [])
-  // 4 seats × 11 cards + 6 community cards is still a single standard deck.
+  // 4 seats × 11 cards + 6 community cards is still a single standard deck (Rise Duel, level >= 1000,
+  // ยังคงสมมาตร 11 ใบทุกที่นั่งเหมือนเดิม). Full System (มติลุงเยาะ 2026-12-05, แก้ไขรอบสองวันเดียวกัน
+  // — ดู tierDRiseTwoMatchActive): เฉพาะ Rise Solo League ที่มี AI 1 ตัวเท่านั้นที่ลดจาก 3 เหลือ 2
+  // แมตซ์/เลเวล แจกไพ่ครั้งเดียว — createTierDLevel นี้แจกเฉพาะ Match 1 เท่านั้น (Match 2 ไปทาง
+  // dealTierDSoloMatch2 ด้านล่าง ไม่เรียกฟังก์ชันนี้ซ้ำ) Match 1 ให้ AI ไพ่น้อยกว่าผู้เล่น 1 ใบตั้งใจ
+  // (10=3-3-4 vs ผู้เล่น 11=3-3-5) กองกลางยังคง 2-2-2 เท่าเดิมทุกกรณี · League ที่มี AI 2-3 ตัวไพ่ไม่พอ
+  // แจกแมตช์ 2 แบบใหม่ ยังคงโครงสร้างเดิม 3 แมตช์/เลเวล แจกใหม่สมมาตร 11 ใบทุกที่นั่งเหมือน Duel
   // บางดีล (น้อยมาก) ไม่มีวิธีจัด G1 < G2 < G3 ได้เลยสำหรับบอท -> firstValidTierDArrangement throw
   // ทำให้ startTierDSolo พังทั้งด่าน: แจกใหม่ด้วย random ตัวเดิม (ยัง deterministic ตาม seed)
+  const riseSoloMatch1 = tierDRiseTwoMatchActive(level)
   let deck: Card[] = []
   let cursor = 0
   let dealtHands: Record<string, Card[]> = {}
@@ -195,7 +217,11 @@ export function createTierDLevel(level: number, humanId: string, random: () => n
   deck = shuffleWith(deckCopy(), random)
   cursor = 0
   dealtHands = {}
-  for (const seat of seats) { dealtHands[seat.id] = deck.slice(cursor, cursor + 11); cursor += 11 }
+  for (const seat of seats) {
+    const handSize = riseSoloMatch1 && seat.isBot ? 10 : 11
+    dealtHands[seat.id] = deck.slice(cursor, cursor + handSize)
+    cursor += handSize
+  }
   communityPiles = { pile1: deck.slice(cursor, cursor + 2), pile2: deck.slice(cursor + 2, cursor + 4), pile3: deck.slice(cursor + 4, cursor + 6) }
   cursor += 6
   arrangements = {}
@@ -235,18 +261,87 @@ export function createTierDLevel(level: number, humanId: string, random: () => n
   return state
 }
 
-/** Physical-card invariant. Game hands/arrangements are views over these cards, not extra cards. */
+/** Physical-card invariant. Game hands/arrangements are views over these cards, not extra cards.
+ * ไม่ fix จำนวนไว้ที่ 52 ตรงๆ อีกต่อไป (มติลุงเยาะ 2026-12-05 รอบสอง): Match 2 ของ Rise Solo League
+ * ที่มี AI 1 ตัว มีไพ่ของ Match 1 ที่ถูกใช้ไปแล้วไม่อยู่ใน state นี้ตั้งใจ (ดู dealTierDSoloMatch2 —
+ * เหลือแค่ 31 ใบ ไม่ใช่ 52) เช็คแทนว่า: ไม่เกิน 52 ใบ ไม่มีใบซ้ำ และทุกใบเป็นไพ่จริงจากสำรับมาตรฐาน
+ * (กัน fabricate ไพ่ปลอมเข้ามา) — ยังจับบั๊ก index/slice พลาดได้เหมือนเดิมทุกกรณี */
 export function assertTierDCardConservation(level: TierDLevelState): true {
   const physical=[...Object.values(level.dealtHands).flat(),...level.communityPiles.pile1,...level.communityPiles.pile2,...level.communityPiles.pile3,...level.drawPile]
-  if(physical.length!==52)throw new Error(`Tier D card conservation failed: expected 52 physical cards, received ${physical.length}`)
+  if(physical.length>52)throw new Error(`Tier D card conservation failed: too many physical cards (${physical.length})`)
   const identities=physical.map(cardIdentity)
-  if(new Set(identities).size!==52)throw new Error('Tier D card conservation failed: duplicate or missing card identity')
-  assertCardZones({ hands: Object.values(level.dealtHands).flat(), community: Object.values(level.communityPiles).flat(), deck: level.drawPile })
+  if(new Set(identities).size!==physical.length)throw new Error('Tier D card conservation failed: duplicate card identity')
+  const canonical=new Map(createDeck().map(card=>[cardIdentity(card),card.value]))
+  if(physical.some(card=>canonical.get(cardIdentity(card))!==card.value))throw new Error('Tier D card conservation failed: invalid physical card')
   for (const [seat, arrangement] of Object.entries(level.arrangements)) if (arrangement) {
     const cards = Object.values(arrangement).flat().map(cardIdentity).sort().join('|')
     if (cards !== level.dealtHands[seat].map(cardIdentity).sort().join('|')) throw new Error('Arrangement ownership does not match dealt hand')
   }
   return true
+}
+
+/** Full System (มติลุงเยาะ 2026-12-05): Rise Solo League ที่มี AI 1 ตัวเท่านั้น (ดู
+ * tierDRiseTwoMatchActive — League AI 2-3 ตัวไพ่ไม่พอ ยังใช้ freshMatchState เดิมอยู่) Match 2 ของ Level
+ * เดียวกัน — สืบทอด seats/communityPiles/comboBotId/missions/missionStreak/openChallenge/riseSuperCombo/
+ * guidedRevealPiles เดิมจาก Match 1 ทั้งหมด (คืน object ใหม่ ไม่ mutate `from` เพื่อให้ prefetch ล่วงหน้า
+ * ได้ปลอดภัยเหมือน freshMatchState เดิม — ดู prefetchTierDSoloNextMatch ใน tierDSoloLocalRuntime.ts)
+ * แจกไพ่มือใหม่ 11 ใบ (3-3-5) เท่ากันทั้ง AI และผู้เล่น จาก drawPile ที่เหลือจาก Match 1 เท่านั้น ไม่
+ * shuffle สำรับทั้งชุดใหม่ รวมไพ่ที่ใช้ตลอด Level: 6(กองกลาง)+10(AI m1)+11(ผู้เล่น m1)+11(AI m2)+
+ * 11(ผู้เล่น m2)=49/52 ใบ */
+export function dealTierDSoloMatch2(from: TierDLevelState, random: () => number = Math.random): TierDLevelState {
+  if (!tierDRiseTwoMatchActive(from.level)) throw new Error('dealTierDSoloMatch2 ใช้ได้เฉพาะ Rise Solo League ที่มี AI 1 ตัวเท่านั้น')
+  const seats = from.seats
+  const aiSeats = seats.filter(seat => seat.isBot)
+  const missions = from.missions
+  const comboBotId = from.comboBotId
+  const communityPiles = from.communityPiles
+  let drawPile: Card[] = []
+  let dealtHands: Record<string, Card[]> = {}
+  let arrangements: Record<string, TierDArrangement | undefined> = {}
+  for (let attempt = 1; ; attempt++) {
+    const pool = shuffleWith(from.drawPile, random)
+    if (pool.length < seats.length * 11) throw new Error('Not enough cards left in the deck for Match 2')
+    let cursor = 0
+    dealtHands = {}
+    for (const seat of seats) { dealtHands[seat.id] = pool.slice(cursor, cursor + 11); cursor += 11 }
+    drawPile = pool.slice(cursor)
+    arrangements = {}
+    try {
+      for (const seat of seats) if (seat.isBot) {
+        const missionAware = tierDAiMissionsEnabled(from.level)
+        const candidateFraction = seat.risePersonality ? tierDRiseCandidateFraction(from.level, seat.risePersonality) : tierDAiCandidateFraction(from.level)
+        const botIndex = aiSeats.findIndex(aiSeat => aiSeat.id === seat.id)
+        const searchBudget = tierDSearchBudgetForBotIndex(botIndex)
+        arrangements[seat.id] = arrangeTierDBot(dealtHands[seat.id], communityPiles, seat.difficulty.skill, random, missionAware ? missions : [], seat.id === comboBotId, candidateFraction, seat.risePersonality ? { personality: seat.risePersonality, visible: { community: communityPiles } } : undefined, searchBudget)
+      }
+      break
+    } catch (error) {
+      if (attempt >= 20 || !(error instanceof Error) || !error.message.startsWith('No valid G1 < G2 < G3')) throw error
+    }
+  }
+  const games: TierDGameState[] = [1, 2, 3].map(game => ({
+    game: game as TierDGameNumber,
+    hands: Object.fromEntries(seats.map(seat => [seat.id, cardsForGame(arrangements[seat.id] ?? defaultTierDArrangement(dealtHands[seat.id]), game as TierDGameNumber)])),
+    communityCards: communityPiles[`pile${game}` as keyof TierDCommunityPiles], auctionCards: {}, resolved: false,
+  }))
+  const scores = Object.fromEntries(seats.map(seat => [seat.id, 0])) as Record<string, number>
+  const fouled = Object.fromEntries(seats.map(seat => [seat.id, false])) as Record<string, boolean>
+  const state: TierDLevelState = {
+    tier: TIER_D, level: from.level, seats, scores, games, gameResults: [], dealtHands, arrangements, fouled, communityPiles,
+    missions, comboBotId, missionStreak: from.missionStreak, openChallenge: from.openChallenge, duel: undefined,
+    riseSuperCombo: from.riseSuperCombo, guidedRevealPiles: from.guidedRevealPiles, drawPile,
+  }
+  // แมตช์ 2 ไม่ใช่สำรับ 52 ใบเต็มแล้ว (ไพ่ของแมตช์ 1 ถูกใช้ไปแล้ว ไม่อยู่ใน state นี้ตั้งใจ) —
+  // assertTierDCardConservation เช็คกับสำรับเต็ม 52 ใบตรงๆ ใช้ไม่ได้ ต้องเช็คแทนว่าไพ่มือใหม่ + สำรับ
+  // ที่เหลือ รวมกันแล้วตรงกับ drawPile ของแมตช์ 1 เป๊ะ (คนละใบไม่ซ้ำ ไม่หาย)
+  const before = from.drawPile.map(cardIdentity).sort().join('|')
+  const after = [...Object.values(dealtHands).flat(), ...drawPile].map(cardIdentity).sort().join('|')
+  if (before !== after) throw new Error('Tier D Match 2 card conservation failed: dealt hands + draw pile must exactly match Match 1\'s remaining draw pile')
+  for (const [seat, arrangement] of Object.entries(arrangements)) if (arrangement) {
+    const cards = Object.values(arrangement).flat().map(cardIdentity).sort().join('|')
+    if (cards !== dealtHands[seat].map(cardIdentity).sort().join('|')) throw new Error('Arrangement ownership does not match dealt hand')
+  }
+  return state
 }
 
 /** Exchange a chosen dealt card with one real card from the remaining deck. */

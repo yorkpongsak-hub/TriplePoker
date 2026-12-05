@@ -54,11 +54,26 @@ describe('Stack engine golden test — ต้องตรงกับ stack_prot
     }
   })
 
-  test.each(SALTS)('getLevel(L, %s) ตรงกันทุกเลเวล sample', salt => {
-    for (const level of LEVELS_TO_CHECK) {
+  // มติลุงเยาะ 2026-12-05: Endless mode (level > 100) เปลี่ยนไปใช้ Layout อินทรีย์สุ่มใหม่ (ดู
+  // organicLayout.ts) แทน 6 LAYOUTS เดิม — ตั้งใจให้ "ไม่ตรง" กับ Original ต้นฉบับอีกต่อไปสำหรับช่วงนี้
+  // (100 เลเวลแรกยังต้องตรงเป๊ะเหมือนเดิมไม่เปลี่ยน) แยกเช็คเป็น 2 ส่วนตามขอบเขตที่เปลี่ยนจริง
+  const FIXED_LEVELS = LEVELS_TO_CHECK.filter(l => l <= 100)
+  const ENDLESS_LEVELS = LEVELS_TO_CHECK.filter(l => l > 100)
+
+  test.each(SALTS)('getLevel(L, %s) ตรงกับ Original ทุกเลเวล <=100 (ตารางคงที่ ไม่เปลี่ยน)', salt => {
+    for (const level of FIXED_LEVELS) {
       const ours = Port.getLevel(level, salt)
       const theirs = Original.getLevel(level, salt)
       expect(ours).toEqual(theirs)
+    }
+  })
+
+  test.each(SALTS)('getLevel(L, %s) เลเวล Endless (>100) ใช้ Layout อินทรีย์ใหม่ ไม่ใช่ของ Original แล้ว', salt => {
+    for (const level of ENDLESS_LEVELS) {
+      const ours = Port.getLevel(level, salt)
+      expect(ours.layout).toBe(-1) // -1 = รูปทรงอินทรีย์ ไม่ใช่ 1 ใน 6 LAYOUTS คงที่
+      expect(ours.slots.length).toBe(56)
+      expect(ours.board.length).toBe(56)
     }
   })
 

@@ -232,6 +232,30 @@ function simulateWinRate(board: StackBoardResult, trials: number, noiseLevel: nu
  * caller เอง) และ — เฉพาะเลเวล >=1000 — win rate จากการจำลองอยู่ในเพดานของเลเวลนั้น ถ้าหมดจำนวนครั้งลอง
  * แล้วไม่เจอตัวที่อยู่ในเพดานเป๊ะ จะคืนตัวที่ใกล้เป้าที่สุดที่เคยแก้ได้ (อาจเป็น null ถ้าไม่มีเลย)
  */
+/** สุ่ม combo (4 เลข category ของ AI 4 คน) ภายในขอบเขต [minCat,maxCat] ของ tier นี้ตรงๆ — ใช้แทน
+ * pickAiCatsComboForEndless สำหรับ Endless mode ที่ใช้รูปทรงกระดานอินทรีย์ (ไม่มี layoutIndex ให้เปิดตาราง
+ * ENDLESS_TIER_WINRATE) เรียงจากน้อยไปมากตาม convention เดิมของ combo string ในตาราง (ให้ AI ยากขึ้นเรื่อยๆ
+ * ตามลำดับผู้เล่น 0-3 เหมือนกัน) */
+export function pickRandomAiCatsForTier(tier: EndlessTierMeta, random: () => number): number[] {
+  const span = tier.maxCat - tier.minCat
+  const cats = Array.from({ length: 4 }, () => tier.minCat + Math.floor(random() * (span + 1)))
+  return cats.sort((a, b) => a - b)
+}
+
+/** เหมือน searchCandidateBoard เป๊ะ แต่ตัดสินแค่ quickSolve() อย่างเดียว (ไม่มี win-rate-tolerance matching
+ * ผ่าน simulate() เพราะเลเวลอินทรีย์ยังไม่มีตาราง ENDLESS_TIER_WINRATE คาลิเบรตไว้ — มติลุงเยาะ 2026-12-05:
+ * MVP ก่อน ค่อยคาลิเบรตทีหลังถ้าต้องการ) คืนบอร์ดแรกที่แก้ได้จริง หรือ null ถ้าไม่มีสักตัวภายใน maxAttempts */
+export function searchOrganicCandidateBoard(
+  buildCandidate: (attempt: number) => StackBoardResult | null,
+  maxAttempts: number
+): StackBoardResult | null {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const candidate = buildCandidate(attempt)
+    if (candidate && quickSolve(candidate, QUICK_SOLVE_NODE_BUDGET)) return candidate
+  }
+  return null
+}
+
 export function searchCandidateBoard(
   level: number,
   buildCandidate: (attempt: number) => StackBoardResult | null,

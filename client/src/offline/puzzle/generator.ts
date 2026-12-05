@@ -9,6 +9,7 @@ import { buildDeck, faceKey, isJoker, makeJoker, type StackCard } from './cards'
 import { rng, shuffle } from './rng'
 import { bestOfFive, categoryOf } from './scoring'
 import { LAYOUTS, type StackSlot } from './layout'
+import { generateOrganicSlots } from './organicLayout'
 
 export interface StackPile {
   cards: StackCard[]
@@ -208,6 +209,76 @@ export function generateBoard(
 ): StackBoardResult | null {
   const ranges: Array<[number, number]> = aiCats.map(cat => [cat, cat])
   return generateBoardWithRetries(seed, ranges, 0, jokerCount, floors, layoutIndex)
+}
+
+/** เหมือน generateBoardAttempt เป๊ะ (deck pool/community/aiSets เดียวกัน) ต่างแค่จุดเดียว: ใช้รูปทรง
+ * กระดานอินทรีย์สุ่มใหม่ (generateOrganicSlots) แทน LAYOUTS[layoutIndex].slots() คงที่ — แยกฟังก์ชันไว้
+ * ไม่รวมกับ generateBoardAttempt เดิม กัน Endless mode ใหม่กระทบ golden test ของ 100 เลเวลแรก */
+function generateOrganicBoardAttempt(
+  seed: number,
+  aiCatsRanges: Array<[number, number]>,
+  jokerCount: number,
+  floors: [number, number]
+): Omit<StackBoardResult, 'subSeed' | 'layout'> | null {
+  const random = rng(seed)
+  const shuffledA = shuffle(buildDeck('A'), random)
+  const communityFlat = shuffledA.slice(0, 6)
+  const community: [StackCard[], StackCard[], StackCard[]] = [
+    communityFlat.slice(0, 2), communityFlat.slice(2, 4), communityFlat.slice(4, 6),
+  ]
+  let poolA = shuffledA.slice(6)
+  const communityFaces = new Set(communityFlat.map(faceKey))
+  let poolB = shuffle(buildDeck('B').filter(c => !communityFaces.has(faceKey(c))), random)
+
+  const aiSets: Array<[StackPile, StackPile, StackPile]> = []
+  const usesFloors = floors[0] > 0 || floors[1] > 0
+  for (let player = 0; player < 4; player++) {
+    const range = aiCatsRanges[player]
+    const pool = player < 2 ? poolA : poolB
+    const result = usesFloors
+      ? buildEndlessPileSet(pool, community, range[0], floors, random)
+      : buildFixedCategoryPileSet(pool, community, range, random)
+    if (!result) return null
+    aiSets.push(result.piles)
+    if (player < 2) poolA = result.rest
+    else poolB = result.rest
+  }
+
+  const slots = generateOrganicSlots(random)
+  if (!slots) return null
+  const shuffledPoolA = shuffle(poolA, random)
+  const shuffledPoolB = shuffle(poolB, random)
+  let aIndex = 0
+  let bIndex = 0
+  const board = slots.map(slot => (slot.deck === 'A' ? shuffledPoolA[aIndex++] : shuffledPoolB[bIndex++]))
+
+  const jokerEligible = shuffle(
+    slots.map((slot, i) => (slot.deck === 'A' && slot.z === 1 ? i : -1)).filter(i => i >= 0),
+    random
+  )
+  for (let j = 0; j < jokerCount; j++) board[jokerEligible[j]] = makeJoker(j + 1)
+
+  return { seed, difficulty: 0, community, aiSets, slots, board }
+}
+
+/** Public entry สำหรับ Endless mode เท่านั้น (level >= 101) — รูปทรงกระดานสุ่มแบบอินทรีย์ใหม่ทุกครั้งแทน 1
+ * ใน 6 LAYOUTS คงที่ (100 เลเวลแรกยังใช้ generateBoard()/LAYOUTS เดิมไม่เปลี่ยนแปลง) layout:-1 ในผลลัพธ์
+ * หมายถึง "ไม่ใช่ fixed layout index ใดๆ" — ผู้เรียกฝั่ง levelSource.ts/curve.ts ต้องข้าม
+ * pickAiCatsComboForEndless/ENDLESS_TIER_WINRATE (ผูกกับ 6 layout index ตรงๆ ไม่มีข้อมูลของรูปทรงอินทรีย์)
+ * ไปใช้ quickSolve อย่างเดียวตัดสินว่าบอร์ดนี้ใช้ได้ไหม (มติลุงเยาะ 2026-12-05: MVP ยังไม่คาลิเบรต win-rate
+ * ให้รูปทรงอินทรีย์ด้วย Monte-Carlo ใหม่) */
+export function generateOrganicBoard(
+  seed: number,
+  aiCats: number[],
+  jokerCount = 0,
+  floors: [number, number] = [0, 0]
+): StackBoardResult | null {
+  const ranges: Array<[number, number]> = aiCats.map(cat => [cat, cat])
+  for (let subSeed = 0; subSeed < 20; subSeed++) {
+    const attempt = generateOrganicBoardAttempt(seed * 100 + subSeed, ranges, jokerCount, floors)
+    if (attempt) return { ...attempt, seed, subSeed, layout: -1 }
+  }
+  return null
 }
 
 /** ไพ่บนบอร์ด (deck A, ไม่ใช่ Joker) ที่หน้าตรงกับไพ่ deck B บางใบ — ใช้เป็น "ไพ่ซ้ำ" ที่เกมจะดึงออกถม

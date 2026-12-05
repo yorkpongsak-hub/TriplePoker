@@ -9,12 +9,29 @@
 
 import { hashSeed, rng } from './rng'
 import { LEVELS } from './levelData'
-import { generateBoard, type StackBoardResult } from './generator'
+import { generateBoard, generateOrganicBoard, type StackBoardResult } from './generator'
 import {
-  endlessTierForLevel, layoutFor, pickAiCatsComboForEndless, searchCandidateBoard,
-  targetWinRate, ENDLESS_SEARCH_ATTEMPTS, BELOW_1000_SEARCH_ATTEMPTS,
+  endlessTierForLevel, layoutFor, pickAiCatsComboForEndless, pickRandomAiCatsForTier,
+  searchCandidateBoard, searchOrganicCandidateBoard, targetWinRate,
+  ENDLESS_SEARCH_ATTEMPTS, BELOW_1000_SEARCH_ATTEMPTS,
 } from './curve'
 import { quickSolve } from './quickSolve'
+
+/** Endless mode ทั้งหมด (level > 100, ไม่อยู่ใน LEVELS table) ใช้รูปทรงกระดานอินทรีย์แทน 6 LAYOUTS คงที่ —
+ * มติลุงเยาะ 2026-12-05 แยกฟังก์ชันใช้ร่วมกันระหว่าง getLevel()/getRandomLuckyLevel() กันโค้ดซ้ำ */
+function generateOrganicEndlessBoard(level: number, baseSeed: number): StackBoardResult | null {
+  const jokers = jokersForLevel(level)
+  const tier = endlessTierForLevel(level)
+  const found = searchOrganicCandidateBoard(
+    attempt => {
+      const comboRandom = rng(baseSeed + attempt)
+      const combo = pickRandomAiCatsForTier(tier, comboRandom)
+      return generateOrganicBoard(baseSeed + attempt * 7919, combo, jokers, tier.floors)
+    },
+    level >= 1000 ? ENDLESS_SEARCH_ATTEMPTS : BELOW_1000_SEARCH_ATTEMPTS
+  )
+  return found ?? generateOrganicBoard(baseSeed, [tier.minCat, tier.minCat, tier.maxCat, tier.maxCat], jokers, tier.floors)
+}
 
 // winrateCapForLevel ไม่ได้ export จาก curve.ts (ใช้ภายในเท่านั้น) — คำนวณซ้ำตรงๆ ที่นี่ด้วยสูตรเดียวกัน
 function winrateCapForLevel(level: number): number | undefined {
@@ -52,17 +69,14 @@ export function isRandomLevel(level: number, playerSalt: string | undefined): bo
 /** ทางเลือก endless/lucky-random entry ของเลเวล (X0 เดิม) — ใช้เฉพาะเมื่อ isRandomLevel(level,salt) จริง */
 function getRandomLuckyLevel(level: number, playerSalt: string): StackBoardResult {
   const jokers = jokersForLevel(level)
-  const layout = layoutFor(level)
   const baseSeed = hashSeed(`stack-rand-${playerSalt}-${level}`)
-  const found = searchCandidateBoard(level, attempt => {
-    const comboRandom = rng(baseSeed + attempt)
-    if (level <= LEVELS.length) {
-      return generateBoard(baseSeed + attempt * 7919, LEVELS[level - 1].aiCats, jokers, [0, 0], layout)
-    }
-    const tier = endlessTierForLevel(level)
-    const combo = pickAiCatsComboForEndless(tier, targetWinRate(level), comboRandom, winrateCapForLevel(level), layout)
-    return generateBoard(baseSeed + attempt * 7919, combo, jokers, tier.floors, layout)
-  }, level >= 1000 ? ENDLESS_SEARCH_ATTEMPTS : BELOW_1000_SEARCH_ATTEMPTS)
+  if (level > LEVELS.length) return generateOrganicEndlessBoard(level, baseSeed)!
+  const layout = layoutFor(level)
+  const found = searchCandidateBoard(
+    level,
+    attempt => generateBoard(baseSeed + attempt * 7919, LEVELS[level - 1].aiCats, jokers, [0, 0], layout),
+    level >= 1000 ? ENDLESS_SEARCH_ATTEMPTS : BELOW_1000_SEARCH_ATTEMPTS
+  )
   return found ?? generateBoard(baseSeed, [0, 0, 1, 2], jokers, [0, 0], layout)!
 }
 
@@ -75,11 +89,15 @@ export function getLevel(level: number, playerSalt: string | undefined): StackBo
     const fixed = generateBoard(def.seed, def.aiCats, 0, [0, 0], layoutFor(level))
     if (fixed) return fixed
   }
+  const baseSeed = hashSeed(`stack-level-${level}`)
+  // มติลุงเยาะ 2026-12-05: Endless mode ทั้งหมด (level > 100) ใช้รูปทรงกระดานอินทรีย์แทน 6 LAYOUTS คงที่
+  // — ยกเว้นกรณีหายากมาก (level<=100 แต่ generateBoard ของตารางคงที่คืน null) ที่ยังกันไว้ด้วยเส้นทางเดิม
+  // (fixed-layout) เพราะ level<=100 ไม่ใช่ขอบเขตของงานนี้
+  if (level > LEVELS.length) return generateOrganicEndlessBoard(level, baseSeed)!
   const jokers = jokersForLevel(level)
   const tier = endlessTierForLevel(level)
   const layout = layoutFor(level)
   const target = targetWinRate(level)
-  const baseSeed = hashSeed(`stack-level-${level}`)
   const found = searchCandidateBoard(level, attempt => {
     const comboRandom = rng(baseSeed + attempt)
     const combo = pickAiCatsComboForEndless(tier, target, comboRandom, winrateCapForLevel(level), layout)
