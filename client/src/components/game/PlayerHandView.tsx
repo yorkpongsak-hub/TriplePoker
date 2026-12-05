@@ -67,7 +67,10 @@ const VIP_MIN_EXPOSED = 28
 // Free mode: keep the new top row at the former Pile 1 Y position.
 const FREE_TOP_ROW_Y = -20
 const FREE_BOTTOM_ROW_Y_RATIO = 1.05
-const SELECT_LIFT = 12     // ระยะเด้งขึ้นตอนเลือกไพ่
+const SELECT_LIFT = 12     // ระยะเด้งขึ้นตอนเลือกไพ่ (VIP fan — คงที่เป็น px)
+// Free mode: เด้งขึ้น ~10% ของความสูงไพ่ (มติลุงเยาะ 2026-12-05) แทนเลขตายตัว เพราะ cw/ch
+// ของ Free mode ปรับตามความกว้างจอ/จำนวนไพ่ซ้อน (ดู computeLayout) เลขคงที่จะดูไม่สมส่วนตอนไพ่เล็ก/ใหญ่
+const SELECT_LIFT_RATIO = 0.10
 // VIP pivot-rotation: R = รัศมีจุดหมุนสมมติใต้กอง (px) ต่อจำนวนใบในกอง — R เล็ก = การ์ดใกล้ pivot มาก
 // ขึ้น = เหลื่อมกันมากขึ้นที่มุมเท่าเดิม (ดูโค้งกว่า) ค่านี้ simulate bounding-box แล้วว่าพอดีกรอบ
 // ที่จอ 360-768px ทั้งกรณีปกติ (3/3/5) และกรณี arrangement_2 ที่ pile อาจมี 4 ใบชั่วคราว
@@ -206,10 +209,15 @@ const FreeCard: React.FC<{
   useEffect(() => { pulse.value = winning ? withRepeat(withTiming(.42, { duration: 620 }), -1, true) : 1 }, [pulse, winning])
   const pulseStyle = useAnimatedStyle(() => ({ opacity: pulse.value }))
   const drag = useCardDrag(dragEnabled, position, onPress, beginDrag, previewDrop, resolveDrop)
+  // เด้งขึ้นตอนถูกเลือก (เหมือน FanCard ของ VIP) — ต้องรวมเข้า transform เดียวกับ drag ที่นี่เลย ห้ามแยก
+  // เป็น static style ชื่อ cardSel (ของเดิมทำแบบนั้นแต่ตายสนิท เพราะ dragStyle มาทีหลังใน style array แล้ว
+  // transform ของ dragStyle (แม้ x/y = 0 เฉยๆ) ทับ transform ของ cardSel จนไม่เห็นผลเลยทุก Tier)
+  const lift = useSharedValue(0)
+  useEffect(() => { lift.value = withTiming(selected ? -Math.round(ch * SELECT_LIFT_RATIO) : 0, { duration: 140 }) }, [selected, ch, lift])
   const dragStyle = useAnimatedStyle(() => ({
     zIndex: drag.dragging.value ? 1000 : zIndex,
     elevation: drag.dragging.value ? 30 : 0,
-    transform: [{ translateX: drag.x.value }, { translateY: drag.y.value }],
+    transform: [{ translateY: lift.value }, { translateX: drag.x.value }, { translateY: drag.y.value }],
   }))
   return (
   <AnimatedPressable
@@ -578,7 +586,8 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: 'rgba(201,168,76,.65)',
     alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
   },
-  cardSel:    { borderColor: '#6ec87a', borderWidth: 2, transform: [{ translateY: -10 }] },
+  // transform เด้งขึ้นย้ายไปรวมกับ dragStyle ของ FreeCard แล้ว (ดูคอมเมนต์ที่ FreeCard) เหลือแค่กรอบตรงนี้
+  cardSel:    { borderColor: '#6ec87a', borderWidth: 2 },
   cardSelVip: { borderColor: '#6ec87a', borderWidth: 2 }, // เด้งทำผ่าน Reanimated แทน transform static
   cardWin: { borderColor: '#FFF2A5', borderWidth: 2, shadowColor: '#FFD469', shadowOpacity: .9, shadowRadius: 9, elevation: 7 },
   cardWinGlow: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderWidth: 2, borderColor: '#FFF7C7', borderRadius: 4, backgroundColor: 'rgba(255,211,105,.17)' },

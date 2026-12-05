@@ -4,8 +4,8 @@
 // รียูส SharedGameTableSurface/PlayerHandView/BossHandRow/GameTopBar/GameActionButton ของ Tier C ตรงๆ
 // state/handler ทุกตัวด้านล่างเหมือนเดิมทั้งหมด เปลี่ยนแค่ชั้น JSX/style
 
-import React, { useEffect, useRef, useState } from 'react'
-import { Alert, Image, InteractionManager, Pressable, StyleSheet, Text, View } from 'react-native'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { Alert, Animated, Image, InteractionManager, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
 import {
@@ -38,7 +38,7 @@ import { SharedGameTableFrame, SharedGameTableSurface } from '../../../src/compo
 import PlayerHandView, { type HandCardData } from '../../../src/components/game/PlayerHandView'
 import BossHandRow from '../../../src/components/game/BossHandRow'
 import { GameActionButton } from '../../../src/components/ui/GameActionButton'
-import { CARD_IMG } from '../../../src/components/game/cardAssets'
+import { CARD_IMG, CARD_BACK_IMG } from '../../../src/components/game/cardAssets'
 import AvatarFrame from '../../../src/components/game/AvatarFrame'
 import { AvatarDisplay, PRESET_AVATARS } from '../../../src/components/profile/AvatarPicker'
 import MissionRail, { type MissionRailState } from '../../../src/components/game/MissionRail'
@@ -46,6 +46,9 @@ import ComboCardBurst from '../../../src/components/vfx/ComboCardBurst'
 import UserMissionBurst from '../../../src/components/vfx/UserMissionBurst'
 import TripleSweepArc from '../../../src/components/vfx/TripleSweepArc'
 import WinStreakSun from '../../../src/components/vfx/WinStreakSun'
+import { WinnerHandShowcase } from '../../../src/components/game/WinnerHandShowcase'
+import { AnimatedCardFlip } from '../../../src/components/game/AnimatedCardFlip'
+import { playCardReveal } from '../../../src/services/gameSfxService'
 import { TierDVIPAnalysis, tierDAnalysisSnapshotFromMatch } from '../../../src/components/game/TierDVIPAnalysis'
 
 const TABLE_BG = require('../../../assets/images/table_default.png')
@@ -163,6 +166,36 @@ function seatLabel(session: TierDSoloSession, seatId: string): string {
   return session.state.seats.find(seat => seat.id === seatId)?.bot?.name ?? 'Opponent'
 }
 
+// ไพ่ลอยไปกลางจอ + โชว์ Hand Ranking ตอนหงายไพ่กองนั้น (มติลุงเยาะ 2026-12-05 — รียูส
+// WinnerHandShowcase ตัวเดียวกับ Initiate/Adept/Mastermind/HighNoble ตรงๆ ไม่สร้างใหม่) แยกไพ่กอง
+// กลาง (communityCards อ่านง่ายจากตำแหน่งกองนั้น) กับไพ่มือผู้ชนะเอง เหมือน TierCPlusPileReveal เดิม
+type PileShowcase = {
+  key: string
+  pile: TierDGameNumber
+  centerCards: string[]
+  winnerCards: string[]
+  handRanking: string
+  winnerName: string
+  winnerOrigin: 'bottom' | 'top'
+}
+
+function buildPileShowcase(session: TierDSoloSession, result: TierDGameResolution): PileShowcase | null {
+  const winnerId = result.winnerId
+  const hand = winnerId ? result.hands[winnerId] : undefined
+  if (!winnerId || !hand || hand.bestFive.length !== 5) return null
+  const bestFive = hand.bestFive.map(cardCode)
+  const communityCards = session.state.communityPiles[pileKeyFor(result.game)].map(cardCode)
+  return {
+    key: `L${session.state.level}-M${session.matchNumber}-G${result.game}`,
+    pile: result.game,
+    centerCards: bestFive.filter(card => communityCards.includes(card)),
+    winnerCards: bestFive.filter(card => !communityCards.includes(card)),
+    handRanking: hand.rank,
+    winnerName: seatLabel(session, winnerId),
+    winnerOrigin: winnerId === TIER_D_SOLO_HUMAN_ID ? 'bottom' : 'top',
+  }
+}
+
 function cloneArrangement(a: TierDArrangement): TierDArrangement {
   return { pile1: [...a.pile1], pile2: [...a.pile2], pile3: [...a.pile3] }
 }
@@ -209,6 +242,12 @@ export default function TierDSolo() {
   const [tripleSweep, setTripleSweep] = useState<{ scores: { game: TierDGameNumber; points: number }[] } | null>(null)
   const [winStreakCount, setWinStreakCount] = useState<number | null>(null)
   const [analysisOpen, setAnalysisOpen] = useState(false)
+  // ไพ่ลอยกลางจอ + Hand Ranking ตอนหงายไพ่กองนั้น — ไม่ null ระหว่างเล่น VFX เท่านั้น (เคลียร์เองตอน
+  // onComplete) ปิดกั้น resultBanner/mission burst/undo link ไว้ชั่วคราวไม่ให้จอรกซ้อนกับ VFX
+  const [pileShowcase, setPileShowcase] = useState<PileShowcase | null>(null)
+  // VFX แจกไพ่ตอนเริ่มแมตช์ (มติลุงเยาะ 2026-12-05 — เล่นเต็มทุกครั้ง กดข้ามไม่ได้) false = กำลังแจก/
+  // ยังไม่หงาย ต้องซ่อนไพ่กองกลาง+มือผู้เล่นจริงไว้ก่อน (ดู DealIntroOverlay) true = แจกจบแล้ว โชว์ตามปกติ
+  const [dealIntroDone, setDealIntroDone] = useState(false)
 
   const legal = isTierDArrangementLegal(session, arrangement)
   // Swap/Shuffle/Double Pile แก้ dealtHands/เลือกกองก่อน READY เท่านั้น — พอ submit ไปแล้ว (รวมตอนกลับมา
@@ -285,6 +324,8 @@ export default function TierDSolo() {
     setResolution(result)
     maybeTriggerTripleSweep(result)
     setPhase('revealed')
+    playCardReveal()
+    setPileShowcase(buildPileShowcase(session, result))
   }
 
   // ไม่มีเวลาจำกัดในการจัดไพ่แล้ว (มติลุงเยาะ 2026-12-05 — เทสจริงบนมือถือแล้วเร่งเกินจนอ่านไพ่ไม่ทัน)
@@ -297,6 +338,7 @@ export default function TierDSolo() {
     setSession({ ...session })
     setSelected(null)
     setResolution(null)
+    setPileShowcase(null)
     setPhase('arranging')
   }
 
@@ -331,12 +373,17 @@ export default function TierDSolo() {
   }
 
   const handleContinue = () => {
+    // เคลียร์ showcase ของกองก่อนทันทีที่กดต่อ (ถ้ายังมีกองถัดไปจะตั้งใหม่ด้านล่าง ถ้าเป็น G3 สุดท้าย
+    // จะไม่มีกองใหม่ให้ตั้ง ต้องเคลียร์ไว้ กัน overlay ของ G3 ค้างทับหน้า matchSummary/levelComplete)
+    setPileShowcase(null)
     const hasMoreGames = commitCurrentGame(session)
     if (hasMoreGames) {
       const result = revealCurrentGame(session)
       setResolution(result)
       maybeTriggerTripleSweep(result)
       setSession({ ...session })
+      playCardReveal()
+      setPileShowcase(buildPileShowcase(session, result))
       return
     }
     // ถึงจุดนี้ G3 ถูก Commit แล้ว (commitCurrentGame คืน false) — commitTierDCombo คำนวณ Combo/Super
@@ -374,6 +421,7 @@ export default function TierDSolo() {
     setMatchSummary(null)
     setSwapArmed(false)
     setDoublePicking(false)
+    setDealIntroDone(false)
     setPhase('arranging')
   }
 
@@ -388,6 +436,7 @@ export default function TierDSolo() {
     setSwapArmed(false)
     setDoublePicking(false)
     setAnalysisOpen(false)
+    setDealIntroDone(false)
     setPhase('arranging')
   }
 
@@ -429,19 +478,43 @@ export default function TierDSolo() {
               />
             ))}
             <View style={styles.mainArea}>
-              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} metrics={seatCardMetrics(opponents.length)} />
+              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} metrics={seatCardMetrics(opponents.length)} hidden={!dealIntroDone} />
             </View>
           </View>
 
-          <PlayerHud score={session.state.scores[TIER_D_SOLO_HUMAN_ID] ?? 0} />
+          {!dealIntroDone && (
+            <DealIntroOverlay
+              seatCount={opponents.length}
+              communityCodes={[0, 1, 2].map(i => session.state.communityPiles[pileKeyFor((i + 1) as TierDGameNumber)].map(cardCode)) as [string[], string[], string[]]}
+              handCodes={[arrangement.pile1.map(cardCode), arrangement.pile2.map(cardCode), arrangement.pile3.map(cardCode)]}
+              onComplete={() => setDealIntroDone(true)}
+            />
+          )}
 
-          {phase === 'revealed' && resolution && (
-            <>
-              <Text style={styles.resultBanner}>
-                {resolution.winnerId
+          <PlayerHud
+            score={session.state.scores[TIER_D_SOLO_HUMAN_ID] ?? 0}
+            resultLabel={phase === 'revealed' && resolution && !pileShowcase
+              ? (resolution.winnerId
                   ? `${seatLabel(session, resolution.winnerId)} wins +${resolution.points} pts${resolution.bonusPoints ? ` (Triple Sweep +${resolution.bonusPoints})` : ''}${session.items.xX?.pile === resolution.game && resolution.winnerId === TIER_D_SOLO_HUMAN_ID ? ' (DOUBLED x2)' : ''}`
-                  : 'No winner this pile'}
-              </Text>
+                  : 'No winner this pile')
+              : null}
+          />
+
+          {pileShowcase && (
+            <WinnerHandShowcase
+              key={pileShowcase.key}
+              pile={pileShowcase.pile}
+              centerCards={pileShowcase.centerCards}
+              winnerCards={pileShowcase.winnerCards}
+              handRanking={pileShowcase.handRanking}
+              winnerName={pileShowcase.winnerName}
+              winnerOrigin={pileShowcase.winnerOrigin}
+              onComplete={() => setPileShowcase(null)}
+            />
+          )}
+
+          {phase === 'revealed' && resolution && !pileShowcase && (
+            <>
               {missionResultLabel(resolution) && (
                 <UserMissionBurst
                   eventKey={`L${session.state.level}-M${session.matchNumber}-G${resolution.game}`}
@@ -458,13 +531,13 @@ export default function TierDSolo() {
             </>
           )}
 
-          {phase === 'arranging' && (
+          {phase === 'arranging' && dealIntroDone && (
             <Text style={[styles.foulBanner, legal ? styles.foulBannerLegal : styles.foulBannerIllegal]}>
               {legal ? 'Legal order - ready to reveal' : 'FOUL - G1 is not weaker than G2, or G2 is not weaker than G3'}
             </Text>
           )}
 
-          {phase === 'arranging' && preReady && (
+          {phase === 'arranging' && dealIntroDone && preReady && (
             <ItemRail
               session={session}
               stock={itemStock}
@@ -484,17 +557,21 @@ export default function TierDSolo() {
               ready={phase === 'arranging'}
             />
             <View style={styles.handArea}>
-              <PlayerHandView
-                piles={handPiles}
-                selected={selected ? { pi: selected.pile - 1, ci: selected.index } : null}
-                onCardPress={(pi, ci) => handleCardTap((pi + 1) as TierDGameNumber, ci)}
-                isVip={false}
-              />
+              {dealIntroDone ? (
+                <PlayerHandView
+                  piles={handPiles}
+                  selected={selected ? { pi: selected.pile - 1, ci: selected.index } : null}
+                  onCardPress={(pi, ci) => handleCardTap((pi + 1) as TierDGameNumber, ci)}
+                  isVip={false}
+                />
+              ) : (
+                <FaceDownHandPlaceholder />
+              )}
             </View>
           </View>
 
           <View style={styles.actionBar}>
-            {phase === 'arranging' && (
+            {phase === 'arranging' && dealIntroDone && (
               <GameActionButton
                 label={legal ? 'READY' : 'REVEAL ANYWAY (FOUL)'}
                 variant={legal ? 'primary' : 'danger'}
@@ -624,7 +701,10 @@ function BotSeat({ seat, score, revealed, seatCount, index }: {
 }
 
 // --- Player's own avatar/name/score, shown above the hand ---
-function PlayerHud({ score }: { score: number }) {
+// resultLabel (มติลุงเยาะ 2026-12-05): ย้าย "wins +N pts" มาอยู่แถวเดียวกับ Score เลย ไม่ใช่ Text
+// แยกบรรทัดใต้ HUD เหมือนเดิม — ยังอยู่ใน playerHudRow เดียวกัน (ไม่ใส่ใน seatHudText เพราะ
+// maxWidth:105 เดิมแคบเกินไปสำหรับข้อความนี้ และ seatHudText ใช้ร่วมกับ BotSeat ด้วย ห้ามแก้)
+function PlayerHud({ score, resultLabel }: { score: number; resultLabel?: string | null }) {
   const avatarId = usePlayerStore(state => state.profile?.avatarId)
   const displayName = usePlayerStore(state => state.profile?.displayName)
   return (
@@ -636,6 +716,7 @@ function PlayerHud({ score }: { score: number }) {
         <Text style={styles.seatName} numberOfLines={1}>{displayName ?? 'You'}</Text>
         <Text style={styles.seatScoreLine}>SCORE {score}</Text>
       </View>
+      {resultLabel ? <Text style={styles.resultBanner} numberOfLines={2}>{resultLabel}</Text> : null}
     </View>
   )
 }
@@ -643,7 +724,9 @@ function PlayerHud({ score }: { score: number }) {
 // --- Community piles (G1/G2/G3), shown face-up at all times ---
 // cardW/cardH มาจาก seatCardMetrics(opponents.length) เดียวกับที่ใช้วาดมือของ AI - ไพ่กองกลาง
 // ต้องอ่านง่ายเท่าไพ่ AI เสมอ (มติลุงเยาะ 2026-12-05 - เทสจริงแล้วไพ่กองกลางเดิม 32×46 เล็กเกินอ่านไม่ออก)
-function CommunityRow({ community, missions, metrics }: { community: TierDSoloSession['state']['communityPiles']; missions: Mission[]; metrics: { cardW: number; cardH: number } }) {
+// hidden (มติลุงเยาะ 2026-12-05 — VFX แจกไพ่): ระหว่างแจกไพ่/ก่อนหงาย ให้โชว์หลังไพ่แทนของจริงทั้งหมด
+// DealIntroOverlay เป็นคนคว่ำ/หงาย label+mission badge ยังโชว์ตามปกติ (ไม่ได้ spoil หน้าไพ่)
+function CommunityRow({ community, missions, metrics, hidden = false }: { community: TierDSoloSession['state']['communityPiles']; missions: Mission[]; metrics: { cardW: number; cardH: number }; hidden?: boolean }) {
   const cardStyle = { width: metrics.cardW, height: metrics.cardH }
   const overlapStyle = { marginLeft: -Math.round(metrics.cardW * 0.34) }
   return (
@@ -662,7 +745,7 @@ function CommunityRow({ community, missions, metrics }: { community: TierDSoloSe
             {community[pileKeyFor(game)].map((card, index) => (
               <Image
                 key={cardCode(card)}
-                source={CARD_IMG[cardCode(card)]}
+                source={hidden ? CARD_BACK_IMG : CARD_IMG[cardCode(card)]}
                 resizeMode="contain"
                 style={[cardStyle, index > 0 && overlapStyle]}
               />
@@ -671,6 +754,126 @@ function CommunityRow({ community, missions, metrics }: { community: TierDSoloSe
         </View>
         )
       })}
+    </View>
+  )
+}
+
+// ─── VFX แจกไพ่ตอนเริ่มแมตช์ (มติลุงเยาะ 2026-12-05) ──────────────────────────────────────────────
+// Flow: เด็คคว่ำเหนือ PlayerHud → ไพ่ลอยทีละใบไปยังตำแหน่งคร่าวๆของ AI สลับผู้เล่น (G1→G2→G3) ปิดท้าย
+// กองกลาง (ยังคว่ำหมด) → หงายพลิก 180° ทีละกอง (กองกลาง+มือผู้เล่นของกองนั้น) จนครบ 3 กอง
+// ตำแหน่งเป็นค่าประมาณ (ไม่ได้ measure พิกัดจริง) ตามธรรมเนียมเดิมของไฟล์นี้ (ดู WinnerHandShowcase ที่
+// ลอยไปกลางจอเหมือนกัน ไม่ได้ลงตำแหน่งที่นั่งจริงเป๊ะ) — เล่นเต็มทุกครั้ง กดข้ามไม่ได้ตามที่ลุงเยาะยืนยัน
+const DEAL_STAGGER_MS = 65
+const DEAL_FLIGHT_MS = 240
+const DEAL_SETTLE_MS = 70
+const DEAL_FADE_MS = 200
+const REVEAL_FLIP_MS = 650
+const REVEAL_PILE_GAP_MS = 850
+
+type DealEvent = { seat: 'ai' | 'player' | 'community'; seatIndex: number }
+
+// pile1=3, pile2=3, pile3=5 ใบ/คน — แจกสลับ AI1..AIn, Player ทีละใบจนครบใบนั้นของทุกคน วนจน 3 กอง
+// (เหมือนเดียลเลอร์เดินแจกรอบโต๊ะจริง) ปิดท้ายด้วยกองกลาง 3 กอง กองละ 2 ใบ ไม่สลับกับใคร
+function buildDealEvents(seatCount: number): DealEvent[] {
+  const events: DealEvent[] = []
+  for (const pileSize of [3, 3, 5]) {
+    for (let c = 0; c < pileSize; c++) {
+      for (let ai = 0; ai < seatCount; ai++) events.push({ seat: 'ai', seatIndex: ai })
+      events.push({ seat: 'player', seatIndex: 0 })
+    }
+  }
+  for (let pileIdx = 0; pileIdx < 3; pileIdx++) {
+    events.push({ seat: 'community', seatIndex: pileIdx })
+    events.push({ seat: 'community', seatIndex: pileIdx })
+  }
+  return events
+}
+
+// ระยะลอย (dx,dy) จากเด็ค (อยู่เหนือ PlayerHud) ไปยังพื้นที่คร่าวๆ ของปลายทาง — AI ขึ้นไปบนสุด (ตำแหน่ง
+// เดียวกับแนว seatPosition), กองกลางขึ้นไปกลางๆ, มือผู้เล่นลงมาเล็กน้อย (อยู่ใกล้เด็คที่สุดอยู่แล้ว)
+function dealTargetOffset(event: DealEvent, seatCount: number): { x: number; y: number } {
+  if (event.seat === 'player') return { x: 0, y: 72 }
+  if (event.seat === 'community') return { x: (event.seatIndex - 1) * 68, y: -72 }
+  const index = event.seatIndex
+  if (seatCount === 1) return { x: 0, y: -212 }
+  if (seatCount === 2) return { x: index === 0 ? -95 : 95, y: -195 }
+  return { x: index === 0 ? -115 : index === 1 ? 0 : 115, y: index === 1 ? -228 : -195 }
+}
+
+function DealFlight({ delay, targetOffset }: { delay: number; targetOffset: { x: number; y: number } }) {
+  const motion = useRef(new Animated.Value(0)).current
+  useEffect(() => {
+    const animation = Animated.sequence([
+      Animated.delay(delay),
+      Animated.timing(motion, { toValue: 1, duration: DEAL_FLIGHT_MS, useNativeDriver: true }),
+      Animated.delay(DEAL_SETTLE_MS),
+      Animated.timing(motion, { toValue: 2, duration: DEAL_FADE_MS, useNativeDriver: true }),
+    ])
+    animation.start()
+    return () => animation.stop()
+  }, [delay, motion, targetOffset.x, targetOffset.y])
+  const translateX = motion.interpolate({ inputRange: [0, 1, 2], outputRange: [0, targetOffset.x, targetOffset.x] })
+  const translateY = motion.interpolate({ inputRange: [0, 1, 2], outputRange: [0, targetOffset.y, targetOffset.y] })
+  const opacity = motion.interpolate({ inputRange: [0, .15, 1, 2], outputRange: [0, 1, 1, 0] })
+  return (
+    <Animated.View style={[styles.dealFlightCard, { opacity, transform: [{ translateX }, { translateY }] }]}>
+      <Image source={CARD_BACK_IMG} style={styles.dealFlightImage} resizeMode="cover" />
+    </Animated.View>
+  )
+}
+
+function DealIntroOverlay({ seatCount, communityCodes, handCodes, onComplete }: {
+  seatCount: number
+  communityCodes: [string[], string[], string[]]
+  handCodes: [string[], string[], string[]]
+  onComplete: () => void
+}) {
+  const dealEvents = useMemo(() => buildDealEvents(seatCount), [seatCount])
+  const phaseADuration = dealEvents.length * DEAL_STAGGER_MS + DEAL_FLIGHT_MS + DEAL_SETTLE_MS + DEAL_FADE_MS
+  const [revealPile, setRevealPile] = useState<0 | 1 | 2 | null>(null)
+
+  useEffect(() => {
+    const timers = ([0, 1, 2] as const).map(pileIdx => setTimeout(() => setRevealPile(pileIdx), phaseADuration + 300 + pileIdx * REVEAL_PILE_GAP_MS))
+    const doneTimer = setTimeout(onComplete, phaseADuration + 300 + 2 * REVEAL_PILE_GAP_MS + REVEAL_FLIP_MS + 500)
+    return () => { timers.forEach(clearTimeout); clearTimeout(doneTimer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phaseADuration])
+
+  return (
+    <View pointerEvents="none" style={styles.dealLayer}>
+      <View style={styles.dealDeck}><Image source={CARD_BACK_IMG} style={styles.dealDeckCard} resizeMode="cover" /></View>
+      {dealEvents.map((event, index) => (
+        <DealFlight key={index} delay={index * DEAL_STAGGER_MS} targetOffset={dealTargetOffset(event, seatCount)} />
+      ))}
+      {revealPile !== null && (
+        <View key={revealPile} style={styles.dealRevealGroup}>
+          <Text style={styles.dealRevealLabel}>G{revealPile + 1}</Text>
+          <View style={styles.dealRevealRow}>
+            {communityCodes[revealPile].map((code, i) => <AnimatedCardFlip key={`c-${i}`} cardKey={code} delay={i * 90} width={40} height={58} />)}
+            <View style={styles.dealRevealDivider} />
+            {handCodes[revealPile].map((code, i) => <AnimatedCardFlip key={`h-${i}`} cardKey={code} delay={i * 90} width={48} height={70} />)}
+          </View>
+        </View>
+      )}
+    </View>
+  )
+}
+
+// ไพ่คว่ำแทนมือผู้เล่นจริงระหว่างแจก (เลย์เอาต์คร่าวๆ ตาม Free mode ของ PlayerHandView — ไม่ต้อง
+// คำนวณ responsive layout จริงเพราะเป็นแค่ placeholder ชั่วคราว ไม่กดอะไรได้)
+function FaceDownHandPlaceholder() {
+  const pileSizes = [3, 3, 5]
+  const renderPile = (pi: number) => (
+    <View key={pi} style={styles.dealHandPileRow}>
+      {Array.from({ length: pileSizes[pi] }).map((_, ci) => (
+        <Image key={ci} source={CARD_BACK_IMG} style={[styles.dealHandCard, ci > 0 && styles.dealHandCardOverlap]} resizeMode="cover" />
+      ))}
+    </View>
+  )
+  return (
+    <View style={styles.dealHandPlaceholder}>
+      <View style={styles.dealHandTopRow}>{renderPile(0)}{renderPile(1)}</View>
+      {renderPile(2)}
     </View>
   )
 }
@@ -778,7 +981,7 @@ const styles = StyleSheet.create({
   seatHudText: { gap: 1, maxWidth: 105 },
   seatName: { color: TEXT, fontSize: 11, fontWeight: '800' },
   seatScoreLine: { color: GREEN_HI, fontSize: 10, fontWeight: '900' },
-  playerHudRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, marginBottom: 2 },
+  playerHudRow: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 14, marginBottom: 2, flexWrap: 'wrap' },
 
   communityRow: { flexDirection: 'row', justifyContent: 'center', gap: 16, marginTop: 10 },
   communityPile: { alignItems: 'center' },
@@ -787,7 +990,8 @@ const styles = StyleSheet.create({
   missionBadgeNegative: { color: RED },
   communityCardsRow: { flexDirection: 'row' },
 
-  resultBanner: { color: TEXT, fontSize: 14, fontWeight: '700', textAlign: 'center', marginTop: 10 },
+  // อยู่แถวเดียวกับ SCORE ใน playerHudRow แล้ว (มติลุงเยาะ 2026-12-05) ไม่ใช่บรรทัดแยกด้านล่างเหมือนเดิม
+  resultBanner: { color: TEXT, fontSize: 13, fontWeight: '700', flex: 1, flexShrink: 1 },
   missionResultBanner: { color: GOLD_ALT, fontSize: 12, fontWeight: '700', textAlign: 'center', marginTop: 2 },
   comboBanner: { color: GREEN_HI, fontSize: 15, fontWeight: '900', textAlign: 'center', marginBottom: 8 },
   foulBanner: { textAlign: 'center', fontSize: 12, fontWeight: '700', marginTop: 10 },
@@ -808,6 +1012,23 @@ const styles = StyleSheet.create({
   handWrap: { position: 'relative', marginTop: 'auto' },
   handArea: {},
   actionBar: { alignItems: 'center', paddingTop: 8, paddingHorizontal: 20 },
+
+  // VFX แจกไพ่ตอนเริ่มแมตช์ (ดู DealIntroOverlay) — เด็ค+ไพ่ลอยเป็น absoluteFill ซ้อนบนโต๊ะทั้งหมด
+  dealLayer: { ...StyleSheet.absoluteFill, zIndex: 65, elevation: 65, alignItems: 'center' },
+  dealDeck: { position: 'absolute', bottom: 230, left: '50%', marginLeft: -15 },
+  dealDeckCard: { width: 30, height: 42, borderRadius: 4, borderWidth: 1, borderColor: 'rgba(255,215,106,.6)' },
+  dealFlightCard: { position: 'absolute', bottom: 230, left: '50%', marginLeft: -15 },
+  dealFlightImage: { width: 30, height: 42, borderRadius: 4 },
+  dealRevealGroup: { position: 'absolute', top: '38%', alignItems: 'center' },
+  dealRevealLabel: { color: GOLD_ALT, fontSize: 13, fontWeight: '900', letterSpacing: 1, marginBottom: 6 },
+  dealRevealRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  dealRevealDivider: { width: 1, height: 44, backgroundColor: 'rgba(255,215,106,.6)', marginHorizontal: 8 },
+  // placeholder ไพ่คว่ำแทนมือผู้เล่นจริงระหว่างแจก (ดู FaceDownHandPlaceholder)
+  dealHandPlaceholder: { alignItems: 'center', gap: 6, paddingVertical: 14 },
+  dealHandTopRow: { flexDirection: 'row', gap: 16 },
+  dealHandPileRow: { flexDirection: 'row', alignItems: 'center' },
+  dealHandCard: { width: 62, height: 90, borderRadius: 4, borderWidth: 1, borderColor: 'rgba(201,168,76,.65)' },
+  dealHandCardOverlap: { marginLeft: -24 },
 
   scoreLine: { color: TEXT, fontSize: 15, fontWeight: '600', marginBottom: 6, textAlign: 'center' },
   levelUpBanner: { color: GOLD, fontSize: 28, fontWeight: '900', textAlign: 'center', marginBottom: 6, letterSpacing: 1.5 },
