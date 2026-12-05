@@ -13,14 +13,15 @@
  * The Sage Unicorn Studio Co., Ltd.
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import {
   GestureResponderEvent, Image, Pressable, StyleSheet, Text, useWindowDimensions, View,
 } from 'react-native'
 import Animated, {
   useAnimatedStyle, useSharedValue, withRepeat, withTiming,
 } from 'react-native-reanimated'
-import { CARD_IMG } from './cardAssets'
+import { CARD_BACK_IMG, CARD_IMG } from './cardAssets'
+import { AnimatedCardFlip } from './AnimatedCardFlip'
 
 // ── Types ──
 export interface HandCardData { id: string; key: string }
@@ -49,6 +50,21 @@ export interface PlayerHandViewProps {
   discardMarked?: { pi: number; ci: number } | null
   /** Early Tier D lesson: cards that currently form a winning shown-AI pile. */
   winningCardKeys?: string[][]
+
+  // Rise deal-intro VFX (มติลุงเยาะ 2026-12-05): แทนที่จะลอยการ์ดแยก overlay ต่างหากตอนหงาย ให้ flip
+  // การ์ดจริงที่ตำแหน่ง/ขนาดเดียวกับตอนเล่นจริงเลย — opt-in ล้วน (ไม่ส่ง = พฤติกรรมเดิมทุกประการทุก Tier)
+  // รองรับแค่ Free mode (Rise ใช้ isVip={false} เสมอ) VIP ยังไม่มี caller ต้องการ
+  revealState?: HandRevealState
+}
+
+// emptyPiles (มติลุงเยาะ 2026-12-05 — ก่อนแจกไพ่ต้องไม่มีไพ่โชว์เลยสักใบ ไม่ใช่แค่คว่ำ): กองที่อยู่ใน
+// emptyPiles จะไม่ render อะไรเลยในช่องไพ่ (ไม่ใช่ card back) ต่างจาก hiddenPiles ที่ยัง render card back
+export type HandRevealState = { hiddenPiles: number[]; flippingPile: number | null; emptyPiles?: number[] }
+
+// เปิดให้ parent เรียก measureCards() ขอพิกัดจริงของไพ่ทุกใบในมือ (window coords ผ่าน measureInWindow)
+// ใช้กับ VFX แจกไพ่/เก็บไพ่กลับกองของ Rise ที่ต้องรู้ตำแหน่งจริงเป๊ะ (ดู tier-d/index.tsx, duel.tsx)
+export interface PlayerHandViewHandle {
+  measureCards: () => Promise<{ position: CardPosition; x: number; y: number; width: number; height: number }[]>
 }
 
 // ── ค่าคงที่ layout ──
@@ -204,7 +220,8 @@ const FreeCard: React.FC<{
   cw: number; ch: number; overlapML: number; zIndex: number
   images: Record<string, any>
   position: CardPosition; dragEnabled: boolean; dropTarget: boolean; registerCardRef: CardRefRegistry; beginDrag?: () => void; previewDrop?: DragPreview; resolveDrop?: DropResolver
-}> = ({ code, first, selected, discardMarked, winning, onPress, cw, ch, overlapML, zIndex, images, position, dragEnabled, dropTarget, registerCardRef, beginDrag, previewDrop, resolveDrop }) => {
+  revealPhase?: 'empty' | 'hidden' | 'flipping'
+}> = ({ code, first, selected, discardMarked, winning, onPress, cw, ch, overlapML, zIndex, images, position, dragEnabled, dropTarget, registerCardRef, beginDrag, previewDrop, resolveDrop, revealPhase }) => {
   const pulse = useSharedValue(1)
   useEffect(() => { pulse.value = winning ? withRepeat(withTiming(.42, { duration: 620 }), -1, true) : 1 }, [pulse, winning])
   const pulseStyle = useAnimatedStyle(() => ({ opacity: pulse.value }))
@@ -222,8 +239,8 @@ const FreeCard: React.FC<{
   return (
   <AnimatedPressable
     ref={(ref: any) => registerCardRef(position, ref)}
-    onPress={drag.handlePress}
-    {...drag.touchHandlers}
+    onPress={revealPhase ? undefined : drag.handlePress}
+    {...(revealPhase ? {} : drag.touchHandlers)}
     style={[
       styles.card,
       { width: cw, height: ch },
@@ -232,14 +249,21 @@ const FreeCard: React.FC<{
       winning && styles.cardWin,
       { zIndex },
       dragStyle,
+      revealPhase === 'empty' && styles.cardEmpty,
     ]}
   >
-    {images[code]
-      ? <Image source={images[code]} style={{ width: cw, height: ch }} resizeMode="cover" />
-      : <Text style={styles.fallbackTxt}>{code}</Text>}
-    {discardMarked && <View pointerEvents="none" style={styles.discardMark}><Text style={styles.discardMarkText}>×</Text></View>}
-    {winning && <Animated.View pointerEvents="none" style={[styles.cardWinGlow, pulseStyle]} />}
-    {dropTarget && <View pointerEvents="none" style={styles.dropTargetGlow} />}
+    {revealPhase === 'empty'
+      ? null
+      : revealPhase === 'hidden'
+        ? <Image source={CARD_BACK_IMG} style={{ width: cw, height: ch }} resizeMode="cover" />
+        : revealPhase === 'flipping'
+          ? <AnimatedCardFlip cardKey={code} delay={position.ci * 90} width={cw} height={ch} />
+          : images[code]
+            ? <Image source={images[code]} style={{ width: cw, height: ch }} resizeMode="cover" />
+            : <Text style={styles.fallbackTxt}>{code}</Text>}
+    {!revealPhase && discardMarked && <View pointerEvents="none" style={styles.discardMark}><Text style={styles.discardMarkText}>×</Text></View>}
+    {!revealPhase && winning && <Animated.View pointerEvents="none" style={[styles.cardWinGlow, pulseStyle]} />}
+    {!revealPhase && dropTarget && <View pointerEvents="none" style={styles.dropTargetGlow} />}
   </AnimatedPressable>
 )}
 
@@ -320,7 +344,8 @@ const PileColumn: React.FC<{
   discardMarked?: { pi: number; ci: number } | null
   winningCardKeys?: string[]
   dragEnabled: boolean; dropTarget: CardPosition | null; registerCardRef: CardRefRegistry; beginDrag?: () => void; previewDrop?: DragPreview; resolveDrop?: DropResolver
-}> = ({ cards, pi, isVip, selected, onCardPress, cw, ch, exposed, images, fanAngleScale = 1, discardMarked, winningCardKeys = [], dragEnabled, dropTarget, registerCardRef, beginDrag, previewDrop, resolveDrop }) => {
+  revealPhase?: 'empty' | 'hidden' | 'flipping'
+}> = ({ cards, pi, isVip, selected, onCardPress, cw, ch, exposed, images, fanAngleScale = 1, discardMarked, winningCardKeys = [], dragEnabled, dropTarget, registerCardRef, beginDrag, previewDrop, resolveDrop, revealPhase }) => {
   const n = cards.length
   const center = n > 1 ? (n - 1) / 2 : 0
 
@@ -380,6 +405,7 @@ const PileColumn: React.FC<{
               cw={cw} ch={ch} overlapML={overlapML} zIndex={ci}
               images={images}
               position={{ pi, ci }} dragEnabled={dragEnabled} dropTarget={dropTarget?.pi === pi && dropTarget?.ci === ci} registerCardRef={registerCardRef} beginDrag={beginDrag} previewDrop={previewDrop} resolveDrop={resolveDrop}
+              revealPhase={revealPhase}
             />
           )
         })}
@@ -388,7 +414,7 @@ const PileColumn: React.FC<{
   )
 }
 
-const PlayerHandView: React.FC<PlayerHandViewProps> = ({
+const PlayerHandView = forwardRef<PlayerHandViewHandle, PlayerHandViewProps>(({
   piles, selected, onCardPress, onCardDrop, isVip,
   visiblePiles = [0, 1, 2],
   revealedCards,
@@ -396,7 +422,8 @@ const PlayerHandView: React.FC<PlayerHandViewProps> = ({
   handFanAngleScale = 1,
   discardMarked = null,
   winningCardKeys,
-}) => {
+  revealState,
+}, forwardedRef) => {
   const { width: screenW } = useWindowDimensions()
   const [dropTarget, setDropTarget] = useState<CardPosition | null>(null)
   const cardRefs = useRef(new Map<string, { position: CardPosition; ref: any }>())
@@ -437,6 +464,7 @@ const PlayerHandView: React.FC<PlayerHandViewProps> = ({
       if (lateTarget) onCardDrop?.(from, lateTarget)
     })
   }, [measureCards, onCardDrop, targetAt])
+  useImperativeHandle(forwardedRef, () => ({ measureCards }), [measureCards])
 
   // กองที่จะแสดงจริง (รองรับ Fog of War ของ Tier บนใน Phase 3)
   const shown = [0, 1, 2].filter(i => visiblePiles.includes(i))
@@ -517,6 +545,12 @@ const PlayerHandView: React.FC<PlayerHandViewProps> = ({
 
   const topPiles = paired.filter(p => p.pi !== 2)
   const bottomPiles = paired.filter(p => p.pi === 2)
+  const revealPhaseFor = (pi: number): 'empty' | 'hidden' | 'flipping' | undefined => {
+    if (!revealState) return undefined
+    if (revealState.flippingPile === pi) return 'flipping'
+    if (revealState.emptyPiles?.includes(pi)) return 'empty'
+    return revealState.hiddenPiles.includes(pi) ? 'hidden' : undefined
+  }
   const renderFreePile = ({ cards, pi }: { cards: HandCardData[]; pi: number }) => (
         <PileColumn
           key={pi}
@@ -530,6 +564,7 @@ const PlayerHandView: React.FC<PlayerHandViewProps> = ({
           discardMarked={discardMarked}
           winningCardKeys={winningCardKeys?.[pi]}
           dragEnabled={Boolean(onCardDrop)} dropTarget={dropTarget} registerCardRef={registerCardRef} beginDrag={beginDrag} previewDrop={previewDrop} resolveDrop={resolveDrop}
+          revealPhase={revealPhaseFor(pi)}
         />
   )
 
@@ -548,7 +583,8 @@ const PlayerHandView: React.FC<PlayerHandViewProps> = ({
       )}
     </View>
   )
-}
+})
+PlayerHandView.displayName = 'PlayerHandView'
 
 const styles = StyleSheet.create({
   // กรอบทองครอบ 3 กองแถวเดียว (ดีไซน์เดิม pilesContainerFrame)
@@ -586,6 +622,9 @@ const styles = StyleSheet.create({
     borderWidth: 1, borderColor: 'rgba(201,168,76,.65)',
     alignItems: 'center', justifyContent: 'center', overflow: 'hidden',
   },
+  // revealPhase 'empty' (มติลุงเยาะ 2026-12-05 — ก่อนแจก/หลังเก็บไพ่กลับกองต้องไม่มีอะไรโชว์เลยสักใบ
+  // ไม่ใช่แค่คว่ำ): ลบพื้นหลัง/กรอบของ styles.card ทิ้งด้วย ไม่งั้นเห็นกล่องครีม+กรอบทองเปล่าๆ ดูเหมือนมีไพ่อยู่
+  cardEmpty: { backgroundColor: 'transparent', borderWidth: 0 },
   // transform เด้งขึ้นย้ายไปรวมกับ dragStyle ของ FreeCard แล้ว (ดูคอมเมนต์ที่ FreeCard) เหลือแค่กรอบตรงนี้
   cardSel:    { borderColor: '#6ec87a', borderWidth: 2 },
   cardSelVip: { borderColor: '#6ec87a', borderWidth: 2 }, // เด้งทำผ่าน Reanimated แทน transform static

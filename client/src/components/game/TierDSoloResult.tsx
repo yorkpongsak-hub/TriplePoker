@@ -40,7 +40,7 @@ export function TierDSoloResult({ level, leagueName, playerScore, opponentScore,
     const shownPlayerScore = latestLostDuel?.playerScore ?? playerScore
     const shownOpponentScore = latestLostDuel?.opponentScore ?? opponentScore
     const opponentLabel = latestLostDuel ? 'LATEST AI' : 'HIGHEST AI'
-    return <View style={s.lossPanel}><Text style={s.lossTitle}>LEVEL {level} REMAINS</Text><Text style={s.lossScore}>YOU {shownPlayerScore} — {shownOpponentScore} {opponentLabel}</Text>{duelSettlement?<DuelSettlementBreakdown value={duelSettlement}/>:null}{!openChallengePassed ? <Text style={s.lossHint}>OPEN CHALLENGE FAILED · G1+G2+G3 SWEEP REQUIRED</Text> : null}{onRanking ? <GameActionButton size="small" variant="secondary" animation="none" label="LEAGUE TOP 20" onPress={onRanking} /> : null}<GameActionButton label="TRY AGAIN" onPress={onNext} /></View>
+    return <View style={s.lossPanel}><Text style={s.lossTitle}>LEVEL {level} REMAINS</Text><Text style={s.lossScore}>YOU {shownPlayerScore} — {shownOpponentScore} {opponentLabel}</Text>{duelSettlement?<DuelSettlementBreakdown value={duelSettlement}/>:null}{!openChallengePassed ? <Text style={s.lossHint}>OPEN CHALLENGE FAILED · G1+G2+G3 SWEEP REQUIRED</Text> : null}{onRanking ? <GameActionButton size="small" variant="secondary" animation="none" label="LEAGUE TOP 20" onPress={onRanking} /> : null}<GameActionButton label="CONTINUE" onPress={onNext} /></View>
   }
 
   const mustClaim = rewardEligible && !rewardClaimed

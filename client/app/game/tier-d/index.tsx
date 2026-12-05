@@ -4,7 +4,7 @@
 // รียูส SharedGameTableSurface/PlayerHandView/BossHandRow/GameTopBar/GameActionButton ของ Tier C ตรงๆ
 // state/handler ทุกตัวด้านล่างเหมือนเดิมทั้งหมด เปลี่ยนแค่ชั้น JSX/style
 
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Animated, Image, InteractionManager, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router } from 'expo-router'
@@ -32,10 +32,10 @@ import type { Card as EngineCard } from '../../../src/offline/engine/deck'
 import type { Mission } from '../../../src/offline/engine/leagueGameplay'
 import { usePlayerStore, type TierDItemKey } from '../../../src/offline/playerStore'
 import { adProvider } from '../../../src/ads/adProvider'
-import SoloLevelRewardSummary from '../../../src/components/game/SoloLevelRewardSummary'
+import { TierDSoloResult } from '../../../src/components/game/TierDSoloResult'
 import GameTopBar from '../../../src/components/game/GameTopBar'
 import { SharedGameTableFrame, SharedGameTableSurface } from '../../../src/components/game/SharedGameTable'
-import PlayerHandView, { type HandCardData } from '../../../src/components/game/PlayerHandView'
+import PlayerHandView, { type HandCardData, type PlayerHandViewHandle } from '../../../src/components/game/PlayerHandView'
 import BossHandRow from '../../../src/components/game/BossHandRow'
 import { GameActionButton } from '../../../src/components/ui/GameActionButton'
 import { CARD_IMG, CARD_BACK_IMG } from '../../../src/components/game/cardAssets'
@@ -228,6 +228,10 @@ export default function TierDSolo() {
   const [resolution, setResolution] = useState<TierDGameResolution | null>(null)
   const [matchSummary, setMatchSummary] = useState<{ matchNumber: 1 | 2 | 3; scores: Record<string, number>; pendingSession: TierDSoloSession } | null>(null)
   const [levelOutcome, setLevelOutcome] = useState<TierDSoloMatchOutcome | null>(null)
+  // ใช้แสดง "TIME" stat ใน TierDSoloResult (มติลุงเยาะ 2026-12-05 — เอาหน้า Level Cleared เดิมกลับมา)
+  // คำนวณครั้งเดียวตอนจบ Level ด้วยสูตรเดียวกับที่ completeLevel() ของ engine ใช้ภายใน ไม่มี field นี้ใน
+  // TierDSoloMatchOutcome ที่ engine คืนมาให้ตรงๆ
+  const [levelElapsedMs, setLevelElapsedMs] = useState<number | null>(null)
   // item: Swap รอ "จิ้มการ์ดใบถัดไปในมือ" ก่อนถึงจะใช้จริง — true ระหว่างรอผู้เล่นเลือกใบ
   const [swapArmed, setSwapArmed] = useState(false)
   // item: Double Pile ต้องเลือกว่า G ไหน (1/2/3) ก่อนจะหักสต็อกจริง — true ระหว่างโชว์ตัวเลือก G1/G2/G3
@@ -235,6 +239,9 @@ export default function TierDSolo() {
   // คะแนนก่อนเปิดไพ่กองปัจจุบัน เก็บไว้ให้ item "undo" ย้อนกลับได้ตรงค่าเดิม (ดู undoFoulRecovery)
   const preRevealScoresRef = useRef<Record<string, number>>({})
   const itemStock = usePlayerStore(state => state.profile?.tierDSolo.items)
+  // currentWinStreak อ่านสดจาก store เสมอ (อัปเดตแล้วจริงภายใน completeLevel() ก่อนหน้านี้แล้ว) ใช้โชว์
+  // "STREAK" stat ใน TierDSoloResult ตรงกับตัวเลขเดียวกันที่ WinStreakSun ใช้ตัดสินใจโชว์ด้านบน
+  const currentStreak = usePlayerStore(state => state.profile?.tierDSolo.currentWinStreak ?? 0)
   // VFX แบบ full-screen ที่ self-dismiss เอง (ComboCardBurst/WinStreakSun ไม่มี prop บอก "เสร็จ" แบบ
   // sync — ตัวมันจัดการ opacity/visible ภายในหมดแล้ว ฝั่งนี้แค่เก็บ eventKey ไว้ให้มัน retrigger ตอนมี
   // รอบใหม่) TripleSweepArc/WinStreakSun มี onFinish ให้เคลียร์ state คืน
@@ -248,6 +255,132 @@ export default function TierDSolo() {
   // VFX แจกไพ่ตอนเริ่มแมตช์ (มติลุงเยาะ 2026-12-05 — เล่นเต็มทุกครั้ง กดข้ามไม่ได้) false = กำลังแจก/
   // ยังไม่หงาย ต้องซ่อนไพ่กองกลาง+มือผู้เล่นจริงไว้ก่อน (ดู DealIntroOverlay) true = แจกจบแล้ว โชว์ตามปกติ
   const [dealIntroDone, setDealIntroDone] = useState(false)
+  // true = เด็คลอยแจกครบแล้ว (Phase A ของ DealIntroOverlay จบ) ถึงจะเริ่มพลิกหงายทีละกองได้
+  // (อัปเดต 2026-12-05: แยก Phase A ออกจาก Phase B แล้ว — Phase B ไม่ใช่ overlay ลอยแยกอีกต่อไป แต่พลิก
+  // การ์ดจริงที่ CommunityRow/PlayerHandView ตรงตำแหน่ง/ขนาดเดียวกับตอนเล่นจริงเลย ดู useDealReveal ด้านล่าง)
+  const [dealFlightDone, setDealFlightDone] = useState(false)
+  const { revealedThrough, flippingPile } = useDealReveal(dealFlightDone, () => setDealIntroDone(true))
+  const opponents = session.state.seats.filter(seat => seat.isBot)
+
+  // Full System ตำแหน่งจริง (มติลุงเยาะ 2026-12-05) — พิกัดจริงบนจอของเด็ค/ไพ่กองกลาง 6 ใบ/กลุ่มไพ่ AI
+  // ต่อกอง/ไพ่มือผู้เล่น 11 ใบ วัดครั้งเดียวตอน mount (ตำแหน่ง UI ไม่ขยับข้ามแมตช์/เลเวล) แล้วใช้คำนวณ
+  // offset ของไพ่ลอยทั้งตอนแจก (deck→จริง) และตอนเก็บกลับหลังรู้ผลแพ้ชนะ (จริง→deck) ดู measureDealTargets
+  const [dealTargets, setDealTargets] = useState<DealTargets | null>(null)
+  const deckRef = useRef<View>(null)
+  const communityRefs = useRef(new Map<string, any>())
+  const aiRefs = useRef(new Map<string, any>())
+  const handViewRef = useRef<PlayerHandViewHandle>(null)
+  const registerCommunityRef = useCallback((pileIndex: number, cardIndex: number, ref: any) => {
+    const key = `${pileIndex}-${cardIndex}`
+    if (ref) communityRefs.current.set(key, ref); else communityRefs.current.delete(key)
+  }, [])
+  const registerAiRef = useCallback((seatIndex: number, pileIndex: number, ref: any) => {
+    const key = `${seatIndex}-${pileIndex}`
+    if (ref) aiRefs.current.set(key, ref); else aiRefs.current.delete(key)
+  }, [])
+  const measureDealTargets = useCallback((): Promise<DealTargets | null> => {
+    const measureOne = (ref: any): Promise<Point | null> => new Promise(resolve => {
+      if (!ref?.measureInWindow) { resolve(null); return }
+      ref.measureInWindow((x: number, y: number, width: number, height: number) => resolve({ x: x + width / 2, y: y + height / 2 }))
+    })
+    return (async () => {
+      const deck = await measureOne(deckRef.current)
+      if (!deck) return null
+      const community: [Point[], Point[], Point[]] = [[], [], []]
+      for (let p = 0; p < 3; p++) {
+        for (let c = 0; c < 2; c++) {
+          const point = await measureOne(communityRefs.current.get(`${p}-${c}`))
+          if (!point) return null
+          community[p][c] = point
+        }
+      }
+      const ai: Point[][] = []
+      for (let s = 0; s < opponents.length; s++) {
+        ai[s] = []
+        for (let p = 0; p < 3; p++) {
+          const point = await measureOne(aiRefs.current.get(`${s}-${p}`))
+          if (!point) return null
+          ai[s][p] = point
+        }
+      }
+      const handRaw = await handViewRef.current?.measureCards()
+      if (!handRaw) return null
+      const hand = handRaw.map(entry => ({ pi: entry.position.pi as 0 | 1 | 2, ci: entry.position.ci, x: entry.x + entry.width / 2, y: entry.y + entry.height / 2 }))
+      return { deck, community, ai, hand }
+    })()
+  }, [opponents.length])
+  // วัดพิกัดจริงครั้งเดียวตอน mount (รอ 1 เฟรมให้ layout commit จริงก่อน) — retry กันพลาดจังหวะแรก
+  // (อย่าง view ยังไม่ layout) ถ้าพลาดครบ 10 ครั้งค่อย fallback เป็นจุดเด็คล้วน (ดู offsetFromDeck) กัน
+  // เกมค้างทั้งกระดานถ้าวัดพิกัดจริงไม่ได้เลยในอุปกรณ์แปลกๆ
+  useEffect(() => {
+    let cancelled = false
+    let attempt = 0
+    const tryMeasure = () => {
+      void measureDealTargets().then(result => {
+        if (cancelled) return
+        if (result) { setDealTargets(result); return }
+        attempt += 1
+        if (attempt < 10) setTimeout(tryMeasure, 60)
+        else setDealTargets({ deck: ZERO_POINT, community: [[], [], []], hand: [], ai: [] })
+      })
+    }
+    const raf = requestAnimationFrame(tryMeasure)
+    return () => { cancelled = true; cancelAnimationFrame(raf) }
+  }, [measureDealTargets])
+  const dealEvents = useMemo(() => buildDealEvents(opponents.length), [opponents.length])
+  const dealOffsets = useMemo<Point[] | null>(() => {
+    if (!dealTargets) return null
+    return dealEvents.map(event => offsetFromDeck(targetCenterFor(event, dealTargets), dealTargets.deck))
+  }, [dealEvents, dealTargets])
+  const buildRetireOffsets = useCallback((pile: TierDGameNumber): Point[] => {
+    if (!dealTargets) return []
+    const pi = (pile - 1) as 0 | 1 | 2
+    const pileSize = TIER_D_PILE_SIZES[pi]
+    const offsets: Point[] = []
+    for (let c = 0; c < 2; c++) offsets.push(offsetFromDeck(dealTargets.community[pi]?.[c] ?? null, dealTargets.deck))
+    for (let c = 0; c < pileSize; c++) {
+      const hit = dealTargets.hand.find(h => h.pi === pi && h.ci === c)
+      offsets.push(offsetFromDeck(hit ? { x: hit.x, y: hit.y } : null, dealTargets.deck))
+    }
+    for (let s = 0; s < opponents.length; s++) {
+      const offset = offsetFromDeck(dealTargets.ai[s]?.[pi] ?? null, dealTargets.deck)
+      for (let c = 0; c < pileSize; c++) offsets.push(offset)
+    }
+    return offsets
+  }, [dealTargets, opponents.length])
+  // ไพ่กองที่หงายรู้ผลแพ้ชนะแล้วไหลกลับกองแจก (มติลุงเยาะ 2026-12-05) — retiredPiles ซ่อนไพ่ของกองนั้น
+  // ถาวรจนจบแมตช์ (community/AI/มือผู้เล่น) ดู handleRetirePile ด้านล่างที่ trigger ตอน pileShowcase เคลียร์
+  const [retiringPile, setRetiringPile] = useState<TierDGameNumber | null>(null)
+  const [retireOffsets, setRetireOffsets] = useState<Point[] | null>(null)
+  const [retiredPiles, setRetiredPiles] = useState<TierDGameNumber[]>([])
+  const handledRetireRef = useRef(new Set<TierDGameNumber>())
+  useEffect(() => {
+    if (retiringPile === null || !retireOffsets) return
+    const timer = setTimeout(() => {
+      setRetiredPiles(prev => prev.includes(retiringPile) ? prev : [...prev, retiringPile])
+      setRetiringPile(null)
+      setRetireOffsets(null)
+    }, retireDurationFor(retireOffsets.length))
+    return () => clearTimeout(timer)
+  }, [retiringPile, retireOffsets])
+  // trigger เก็บไพ่กลับกองครั้งเดียวต่อกอง ทันทีที่จอผลแพ้ชนะของกองนั้นเคลียร์ไป (ไม่ว่าจะเคลียร์ผ่าน
+  // WinnerHandShowcase onComplete ปกติ หรือกรณี buildPileShowcase คืน null ตั้งแต่ต้น — ครอบทั้ง 2 เคส)
+  useEffect(() => {
+    if (phase !== 'revealed' || !resolution || pileShowcase) return
+    const pile = resolution.game
+    if (handledRetireRef.current.has(pile)) return
+    handledRetireRef.current.add(pile)
+    setRetireOffsets(buildRetireOffsets(pile))
+    setRetiringPile(pile)
+  }, [phase, resolution, pileShowcase, buildRetireOffsets])
+  const retiring = retiringPile !== null
+  const aiHiddenPiles = useMemo(() => [...(dealFlightDone ? [] : [0, 1, 2]), ...retiredPiles.map(p => p - 1)], [dealFlightDone, retiredPiles])
+  const handRevealState = useMemo(() => {
+    const emptyPiles = [...(dealFlightDone ? [] : [0, 1, 2]), ...retiredPiles.map(p => p - 1)]
+    const hiddenPiles = dealIntroDone ? [] : [0, 1, 2].filter(pi => (pi + 1) > revealedThrough && (pi + 1) !== flippingPile)
+    if (emptyPiles.length === 0 && hiddenPiles.length === 0 && flippingPile === null) return undefined
+    return { hiddenPiles, flippingPile: flippingPile ? flippingPile - 1 : null, emptyPiles }
+  }, [dealFlightDone, dealIntroDone, retiredPiles, revealedThrough, flippingPile])
 
   const legal = isTierDArrangementLegal(session, arrangement)
   // Swap/Shuffle/Double Pile แก้ dealtHands/เลือกกองก่อน READY เท่านั้น — พอ submit ไปแล้ว (รวมตอนกลับมา
@@ -334,12 +467,19 @@ export default function TierDSolo() {
   const handleUndoFoul = () => {
     const { ok, reason } = useTierDItemLocal(session, 'undo')
     if (!ok) { Alert.alert('Undo unavailable', reason ?? 'No item in stock.'); return }
+    const pile = resolution?.game
     undoFoulRecovery(session, preRevealScoresRef.current)
     setSession({ ...session })
     setSelected(null)
     setResolution(null)
     setPileShowcase(null)
     setPhase('arranging')
+    // ไพ่กองนี้อาจไหลกลับกองแจก(หรือกำลังไหล)ไปแล้วก่อนกด Undo — ต้องคืนให้โชว์กลับมาให้จัดไพ่ใหม่ได้
+    if (pile) {
+      setRetiredPiles(prev => prev.filter(p => p !== pile))
+      handledRetireRef.current.delete(pile)
+      if (retiringPile === pile) { setRetiringPile(null); setRetireOffsets(null) }
+    }
   }
 
   const handleToggleSwap = () => {
@@ -407,6 +547,7 @@ export default function TierDSolo() {
       setPhase('matchSummary')
       return
     }
+    setLevelElapsedMs(Date.now() - session.levelStartedAt)
     setLevelOutcome(outcome)
     setPhase('levelComplete')
   }
@@ -422,6 +563,11 @@ export default function TierDSolo() {
     setSwapArmed(false)
     setDoublePicking(false)
     setDealIntroDone(false)
+    setDealFlightDone(false)
+    setRetiringPile(null)
+    setRetireOffsets(null)
+    setRetiredPiles([])
+    handledRetireRef.current.clear()
     setPhase('arranging')
   }
 
@@ -433,14 +579,21 @@ export default function TierDSolo() {
     setSelected(null)
     setResolution(null)
     setLevelOutcome(null)
+    setLevelElapsedMs(null)
     setSwapArmed(false)
     setDoublePicking(false)
     setAnalysisOpen(false)
     setDealIntroDone(false)
+    setDealFlightDone(false)
+    setRetiringPile(null)
+    setRetireOffsets(null)
+    setRetiredPiles([])
+    handledRetireRef.current.clear()
+    // Level ใหม่อาจเปลี่ยนจำนวน AI (seatCount) — บังคับวัดพิกัดจริงใหม่ กันพิกัด AI ของเลเวลก่อนหน้าค้าง
+    setDealTargets(null)
     setPhase('arranging')
   }
 
-  const opponents = session.state.seats.filter(seat => seat.isBot)
   const headerRound = phase === 'revealed' && resolution ? resolution.game : Math.min(3, session.state.gameResults.length + 1)
   const handPiles: [HandCardData[], HandCardData[], HandCardData[]] = [
     toHandCards(arrangement.pile1), toHandCards(arrangement.pile2), toHandCards(arrangement.pile3),
@@ -475,20 +628,24 @@ export default function TierDSolo() {
                 revealed={botRevealedCodes(session, seat.id)}
                 seatCount={opponents.length}
                 index={index}
+                hiddenPiles={aiHiddenPiles}
+                registerPileRef={(pi, ref) => registerAiRef(index, pi, ref)}
               />
             ))}
             <View style={styles.mainArea}>
-              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} metrics={seatCardMetrics(opponents.length)} hidden={!dealIntroDone} />
+              <CommunityRow community={session.state.communityPiles} missions={session.state.missions} metrics={seatCardMetrics(opponents.length)} revealedThrough={revealedThrough} flippingPile={flippingPile} dealt={dealFlightDone} retiredPiles={retiredPiles} registerCardRef={registerCommunityRef} />
             </View>
           </View>
 
-          {!dealIntroDone && (
+          {!dealFlightDone && (
             <DealIntroOverlay
-              seatCount={opponents.length}
-              communityCodes={[0, 1, 2].map(i => session.state.communityPiles[pileKeyFor((i + 1) as TierDGameNumber)].map(cardCode)) as [string[], string[], string[]]}
-              handCodes={[arrangement.pile1.map(cardCode), arrangement.pile2.map(cardCode), arrangement.pile3.map(cardCode)]}
-              onComplete={() => setDealIntroDone(true)}
+              deckRef={deckRef}
+              events={dealOffsets}
+              onComplete={() => setDealFlightDone(true)}
             />
+          )}
+          {retiringPile !== null && retireOffsets && (
+            <PileRetireOverlay offsets={retireOffsets} />
           )}
 
           <PlayerHud
@@ -509,11 +666,14 @@ export default function TierDSolo() {
               handRanking={pileShowcase.handRanking}
               winnerName={pileShowcase.winnerName}
               winnerOrigin={pileShowcase.winnerOrigin}
+              // มติลุงเยาะ 2026-12-05 — เลื่อนลงมากลางจอ บริเวณยอดโลโก้เกม (เดิม top:29% อยู่สูงไป) ค่า
+              // ประมาณ รอเทสจริงบนมือถือแล้วปรับ (ตามธรรมเนียมเดิมของไฟล์นี้)
+              shiftY={132}
               onComplete={() => setPileShowcase(null)}
             />
           )}
 
-          {phase === 'revealed' && resolution && !pileShowcase && (
+          {phase === 'revealed' && resolution && !pileShowcase && !retiring && (
             <>
               {missionResultLabel(resolution) && (
                 <UserMissionBurst
@@ -557,16 +717,14 @@ export default function TierDSolo() {
               ready={phase === 'arranging'}
             />
             <View style={styles.handArea}>
-              {dealIntroDone ? (
-                <PlayerHandView
-                  piles={handPiles}
-                  selected={selected ? { pi: selected.pile - 1, ci: selected.index } : null}
-                  onCardPress={(pi, ci) => handleCardTap((pi + 1) as TierDGameNumber, ci)}
-                  isVip={false}
-                />
-              ) : (
-                <FaceDownHandPlaceholder />
-              )}
+              <PlayerHandView
+                ref={handViewRef}
+                piles={handPiles}
+                selected={selected ? { pi: selected.pile - 1, ci: selected.index } : null}
+                onCardPress={(pi, ci) => handleCardTap((pi + 1) as TierDGameNumber, ci)}
+                isVip={false}
+                revealState={handRevealState}
+              />
             </View>
           </View>
 
@@ -579,7 +737,13 @@ export default function TierDSolo() {
                 accessibilityLabel="Submit arrangement and reveal"
               />
             )}
-            {phase === 'revealed' && resolution && (
+            {/* มติลุงเยาะ 2026-12-05 — บั๊ก: ต้องกดปุ่มนี้หลายครั้งถึงไปต่อได้ ต้นเหตุคือปุ่มนี้ (ไม่เหมือน
+                resultBanner/mission burst/undo link ด้านบนที่กัน !pileShowcase ไว้แล้ว) ยังโผล่/กดได้
+                พร้อมกับ WinnerHandShowcase (zIndex 70) ที่ครอบทั้งจอค้างอยู่ 3-7+ วินาที ทำให้กดทับช่วงที่
+                VFX ยังเล่นอยู่ แล้วดูเหมือนกดไม่ติด ต้องรอ VFX จบเองก่อนกดจริงถึงจะเห็นผล — เพิ่ม
+                !pileShowcase ให้ตรงกับ pattern เดียวกับบรรทัดอื่นๆ ไพ่เก็บกลับกองก็ถือเป็น VFX ค้างจอ
+                เหมือนกัน (ดู retiring) เพิ่ม !retiring กันเหตุผลเดียวกัน */}
+            {phase === 'revealed' && resolution && !pileShowcase && !retiring && (
               <GameActionButton
                 label={resolution.game < 3 ? `CONTINUE TO G${resolution.game + 1}` : 'SEE MATCH RESULT'}
                 onPress={handleContinue}
@@ -605,9 +769,45 @@ export default function TierDSolo() {
                 />
               </View>
             ) : (
-              <CenterOverlay>
-                <LevelCompleteOverlay session={session} level={session.state.level} outcome={levelOutcome} onNextLevel={handleNextLevel} onExit={handleLevelCompleteExit} onOpenAnalysis={() => setAnalysisOpen(true)} />
-              </CenterOverlay>
+              // มติลุงเยาะ 2026-12-05 — เอาหน้า Level Cleared เดิม (lotus VFX, TierDSoloResult) กลับมาใช้
+              // แทน LevelCompleteOverlay ธรรมดา (🅱️ Full System) ตัด prop ที่ผูกกับระบบออนไลน์เดิมทั้งหมด
+              // ออก (reward-claim-via-ad/competition/ranking) — reward ที่ได้จริงถูกแจกให้แล้วทันทีไม่มี
+              // ad gate ใน offline จึงส่ง rewardClaimed เสมอ (ไม่โชว์ปุ่ม Claim) · ANALYSIS/EXIT ย้ายมาเป็น
+              // ลิงก์มุมบนแทนปุ่มเต็ม (TierDSoloResult ไม่มีช่องให้ปุ่มสำรองเพิ่ม)
+              <View style={styles.levelResultLayer}>
+                <View style={[styles.levelResultTopBar, { paddingTop: insets.top + 10 }]}>
+                  <View style={styles.levelResultTopLinks}>
+                    <Pressable onPress={() => setAnalysisOpen(true)} accessibilityRole="button" accessibilityLabel="Open match analysis">
+                      <Text style={styles.levelResultLink}>ANALYSIS</Text>
+                    </Pressable>
+                    <Pressable onPress={handleLevelCompleteExit} accessibilityRole="button" accessibilityLabel="Save and exit">
+                      <Text style={styles.levelResultLink}>EXIT</Text>
+                    </Pressable>
+                  </View>
+                  {comboSummaryLine(session) && (
+                    <Text style={styles.levelResultMilestone}>{comboSummaryLine(session)}</Text>
+                  )}
+                  {levelOutcome.milestoneTokensGranted > 0 && (
+                    <Text style={styles.levelResultMilestone}>Milestone bonus: +{levelOutcome.milestoneTokensGranted} Tokens</Text>
+                  )}
+                </View>
+                <TierDSoloResult
+                  level={session.state.level}
+                  playerScore={session.cumulativeScores[TIER_D_SOLO_HUMAN_ID] ?? 0}
+                  opponentScore={Math.max(0, ...session.state.seats.filter(seat => seat.isBot).map(seat => session.cumulativeScores[seat.id] ?? 0))}
+                  streak={currentStreak}
+                  level250Unlocked={false}
+                  playerWon={levelOutcome.playerWon}
+                  elapsedMs={levelElapsedMs ?? undefined}
+                  reward={{ items: levelOutcome.rewardedItems.map(reward => ({ itemKey: reward.item, quantity: reward.quantity })), adBonusQuantity: 0 }}
+                  rewardEligible={levelOutcome.rewardedItems.length > 0}
+                  rewardClaimed
+                  // แพ้ = กลับไปเลือกโหมดใหม่ของ level เดิมเสมอ (ไม่ retry ในหน้านี้ตรงๆ) — ให้สลับไปลอง
+                  // Stack แทนได้จาก mode-select ตามมติ Chunk 3 (ดู docs/reference/stack_prototype.html)
+                  // ปุ่ม CONTINUE ของ TierDSoloResult (เดิมเขียนว่า TRY AGAIN) เลยพาไปที่นี่เหมือนเดิม
+                  onNext={levelOutcome.playerWon ? handleNextLevel : handleLevelCompleteExit}
+                />
+              </View>
             )
           )}
 
@@ -677,12 +877,14 @@ function seatCardMetrics(seatCount: number) {
   const compact = seatCount >= 2
   return { cardW: threeAi ? 32 : compact ? 38 : 50, cardH: threeAi ? 46 : compact ? 54 : 72, overlap: threeAi ? -26 : compact ? -29 : -35 }
 }
-function BotSeat({ seat, score, revealed, seatCount, index }: {
+function BotSeat({ seat, score, revealed, seatCount, index, hiddenPiles, registerPileRef }: {
   seat: TierDSoloSession['state']['seats'][number]
   score: number
   revealed: string[]
   seatCount: number
   index: number
+  hiddenPiles?: number[]
+  registerPileRef?: (pileIndex: number, ref: any) => void
 }) {
   const metrics = seatCardMetrics(seatCount)
   const threeAiOffset = seatCount === 3 ? (index === 1 ? -30 : 30) : 0
@@ -695,7 +897,7 @@ function BotSeat({ seat, score, revealed, seatCount, index }: {
           <Text style={styles.seatScoreLine}>SCORE {score}</Text>
         </View>
       </View>
-      <BossHandRow revealed={revealed} showPileLabels={false} showFrame={false} cardW={metrics.cardW} cardH={metrics.cardH} overlap={metrics.overlap} twoRows={seatCount === 2} />
+      <BossHandRow revealed={revealed} showPileLabels={false} showFrame={false} cardW={metrics.cardW} cardH={metrics.cardH} overlap={metrics.overlap} twoRows={seatCount === 2} hiddenPiles={hiddenPiles} registerPileRef={registerPileRef} />
     </View>
   )
 }
@@ -724,15 +926,24 @@ function PlayerHud({ score, resultLabel }: { score: number; resultLabel?: string
 // --- Community piles (G1/G2/G3), shown face-up at all times ---
 // cardW/cardH มาจาก seatCardMetrics(opponents.length) เดียวกับที่ใช้วาดมือของ AI - ไพ่กองกลาง
 // ต้องอ่านง่ายเท่าไพ่ AI เสมอ (มติลุงเยาะ 2026-12-05 - เทสจริงแล้วไพ่กองกลางเดิม 32×46 เล็กเกินอ่านไม่ออก)
-// hidden (มติลุงเยาะ 2026-12-05 — VFX แจกไพ่): ระหว่างแจกไพ่/ก่อนหงาย ให้โชว์หลังไพ่แทนของจริงทั้งหมด
-// DealIntroOverlay เป็นคนคว่ำ/หงาย label+mission badge ยังโชว์ตามปกติ (ไม่ได้ spoil หน้าไพ่)
-function CommunityRow({ community, missions, metrics, hidden = false }: { community: TierDSoloSession['state']['communityPiles']; missions: Mission[]; metrics: { cardW: number; cardH: number }; hidden?: boolean }) {
+// revealedThrough/flippingPile (มติลุงเยาะ 2026-12-05 — VFX แจกไพ่): แทนที่ hidden boolean เดิม (คว่ำ/
+// หงายทั้งหมดทีเดียว) ด้วยสถานะต่อกอง — กองที่ game<=revealedThrough หงายจริงแล้ว, game===flippingPile
+// กำลังพลิก 180° ด้วย AnimatedCardFlip ที่ตำแหน่ง/ขนาดเดียวกับการ์ดจริงเป๊ะ (ไม่ใช่ overlay ลอยแยกอีกต่อไป),
+// กองที่เหลือยังคว่ำเป็น CARD_BACK_IMG ปกติ — label+mission badge ยังโชว์ตามปกติ (ไม่ได้ spoil หน้าไพ่)
+// dealt/retiredPiles (มติลุงเยาะ 2026-12-05 — ก่อนแจกต้องไม่มีไพ่เลย, หลังรู้ผลแพ้ชนะไพ่ไหลกลับกองแจก
+// แล้วหายไปให้จอสะอาด): !dealt (ยังอยู่ Phase A ของ DealIntroOverlay) หรือ game อยู่ใน retiredPiles
+// (ไหลกลับไปแล้ว) = ไม่ render ไพ่เลยสักใบ (ไม่ใช่คว่ำ) — registerCardRef ให้ parent วัดพิกัดจริงของ
+// ไพ่ทั้ง 6 ใบ (3 กอง × 2 ใบ) ไปคำนวณปลายทาง/ต้นทางของไพ่ลอย VFX ทั้งแจกและเก็บกลับ
+function CommunityRow({ community, missions, metrics, revealedThrough = 3, flippingPile = null, dealt = true, retiredPiles = [], registerCardRef }: { community: TierDSoloSession['state']['communityPiles']; missions: Mission[]; metrics: { cardW: number; cardH: number }; revealedThrough?: 0 | 1 | 2 | 3; flippingPile?: TierDGameNumber | null; dealt?: boolean; retiredPiles?: TierDGameNumber[]; registerCardRef?: (pileIndex: number, cardIndex: number, ref: any) => void }) {
   const cardStyle = { width: metrics.cardW, height: metrics.cardH }
   const overlapStyle = { marginLeft: -Math.round(metrics.cardW * 0.34) }
   return (
     <View style={styles.communityRow}>
       {([1, 2, 3] as TierDGameNumber[]).map(game => {
         const mission = missions.find(m => m.pile === game)
+        const isFlipping = game === flippingPile
+        const isRevealed = game <= revealedThrough
+        const isEmpty = !dealt || retiredPiles.includes(game)
         return (
         <View key={game} style={styles.communityPile}>
           <Text style={styles.communityLabel}>G{game}</Text>
@@ -742,14 +953,27 @@ function CommunityRow({ community, missions, metrics, hidden = false }: { commun
             </Text>
           )}
           <View style={styles.communityCardsRow}>
-            {community[pileKeyFor(game)].map((card, index) => (
-              <Image
-                key={cardCode(card)}
-                source={hidden ? CARD_BACK_IMG : CARD_IMG[cardCode(card)]}
-                resizeMode="contain"
-                style={[cardStyle, index > 0 && overlapStyle]}
-              />
-            ))}
+            {community[pileKeyFor(game)].map((card, index) => {
+              const code = cardCode(card)
+              if (isFlipping) {
+                return <AnimatedCardFlip key={code} cardKey={code} delay={index * 90} width={metrics.cardW} height={metrics.cardH} style={index > 0 ? overlapStyle : undefined} />
+              }
+              return (
+                <View
+                  key={code}
+                  ref={(ref: any) => registerCardRef?.(game - 1, index, ref)}
+                  style={[cardStyle, index > 0 && overlapStyle]}
+                >
+                  {!isEmpty && (
+                    <Image
+                      source={isRevealed ? CARD_IMG[code] : CARD_BACK_IMG}
+                      resizeMode="contain"
+                      style={cardStyle}
+                    />
+                  )}
+                </View>
+              )
+            })}
           </View>
         </View>
         )
@@ -763,58 +987,93 @@ function CommunityRow({ community, missions, metrics, hidden = false }: { commun
 // กองกลาง (ยังคว่ำหมด) → หงายพลิก 180° ทีละกอง (กองกลาง+มือผู้เล่นของกองนั้น) จนครบ 3 กอง
 // ตำแหน่งเป็นค่าประมาณ (ไม่ได้ measure พิกัดจริง) ตามธรรมเนียมเดิมของไฟล์นี้ (ดู WinnerHandShowcase ที่
 // ลอยไปกลางจอเหมือนกัน ไม่ได้ลงตำแหน่งที่นั่งจริงเป๊ะ) — เล่นเต็มทุกครั้ง กดข้ามไม่ได้ตามที่ลุงเยาะยืนยัน
-const DEAL_STAGGER_MS = 65
-const DEAL_FLIGHT_MS = 240
-const DEAL_SETTLE_MS = 70
-const DEAL_FADE_MS = 200
+// อัปเดต 2026-12-05: ย้ายเด็คไปกึ่งกลางจอ (ตำแหน่งเดียวกับ watermark logo ของ SharedGameTableSurface
+// ที่ลอยอยู่กลาง `surface` พอดี เพราะ dealLayer เป็น absoluteFill พี่น้องชั้นเดียวกัน) แทนที่เดิมซึ่งอยู่
+// เหนือ PlayerHud ใกล้มือผู้เล่น — ปลายทางการลอยไพ่ (dealTargetOffset) จึงปรับระยะทางใหม่ตามไปด้วย
+// (กองกลางใกล้เด็คขึ้นมาก, AI ใกล้ขึ้น, ผู้เล่นไกลลงมากกว่าเดิม) และหน่วงจังหวะการแจกช้าลงเท่าตัว
+const DEAL_STAGGER_MS = 130
+const DEAL_FLIGHT_MS = 480
+const DEAL_SETTLE_MS = 140
+const DEAL_FADE_MS = 400
 const REVEAL_FLIP_MS = 650
 const REVEAL_PILE_GAP_MS = 850
+// ไพ่เก็บกลับกองหลังรู้ผลแพ้ชนะแต่ละกอง (มติลุงเยาะ 2026-12-05) — ไวกว่าตอนแจกเพราะเป็นแค่ VFX เก็บกวาด
+// จอ ไม่ต้องให้ผู้เล่นตามอ่านไพ่เหมือนตอนแจก
+const RETIRE_STAGGER_MS = 90
+const RETIRE_FLIGHT_MS = 420
+const RETIRE_SETTLE_MS = 80
+const RETIRE_FADE_MS = 320
+const TIER_D_PILE_SIZES: readonly [number, number, number] = [3, 3, 5]
 
-type DealEvent = { seat: 'ai' | 'player' | 'community'; seatIndex: number }
+type Point = { x: number; y: number }
+const ZERO_POINT: Point = { x: 0, y: 0 }
+type DealEvent = { seat: 'ai' | 'player' | 'community'; seatIndex: number; pileIndex: 0 | 1 | 2; cardIndex: number }
 
 // pile1=3, pile2=3, pile3=5 ใบ/คน — แจกสลับ AI1..AIn, Player ทีละใบจนครบใบนั้นของทุกคน วนจน 3 กอง
-// (เหมือนเดียลเลอร์เดินแจกรอบโต๊ะจริง) ปิดท้ายด้วยกองกลาง 3 กอง กองละ 2 ใบ ไม่สลับกับใคร
+// (เหมือนเดียลเลอร์เดินแจกรอบโต๊ะจริง) ปิดท้ายด้วยกองกลาง 3 กอง กองละ 2 ใบ ไม่สลับกับใคร — pileIndex/
+// cardIndex ใช้ map เข้ากับพิกัดจริงที่วัดได้ (ดู DealTargets/targetCenterFor ด้านล่าง)
 function buildDealEvents(seatCount: number): DealEvent[] {
   const events: DealEvent[] = []
-  for (const pileSize of [3, 3, 5]) {
+  TIER_D_PILE_SIZES.forEach((pileSize, pileIndex) => {
     for (let c = 0; c < pileSize; c++) {
-      for (let ai = 0; ai < seatCount; ai++) events.push({ seat: 'ai', seatIndex: ai })
-      events.push({ seat: 'player', seatIndex: 0 })
+      for (let ai = 0; ai < seatCount; ai++) events.push({ seat: 'ai', seatIndex: ai, pileIndex: pileIndex as 0 | 1 | 2, cardIndex: c })
+      events.push({ seat: 'player', seatIndex: 0, pileIndex: pileIndex as 0 | 1 | 2, cardIndex: c })
     }
-  }
-  for (let pileIdx = 0; pileIdx < 3; pileIdx++) {
-    events.push({ seat: 'community', seatIndex: pileIdx })
-    events.push({ seat: 'community', seatIndex: pileIdx })
+  })
+  for (let pileIndex = 0; pileIndex < 3; pileIndex++) {
+    events.push({ seat: 'community', seatIndex: 0, pileIndex: pileIndex as 0 | 1 | 2, cardIndex: 0 })
+    events.push({ seat: 'community', seatIndex: 0, pileIndex: pileIndex as 0 | 1 | 2, cardIndex: 1 })
   }
   return events
 }
 
-// ระยะลอย (dx,dy) จากเด็ค (อยู่เหนือ PlayerHud) ไปยังพื้นที่คร่าวๆ ของปลายทาง — AI ขึ้นไปบนสุด (ตำแหน่ง
-// เดียวกับแนว seatPosition), กองกลางขึ้นไปกลางๆ, มือผู้เล่นลงมาเล็กน้อย (อยู่ใกล้เด็คที่สุดอยู่แล้ว)
-function dealTargetOffset(event: DealEvent, seatCount: number): { x: number; y: number } {
-  if (event.seat === 'player') return { x: 0, y: 72 }
-  if (event.seat === 'community') return { x: (event.seatIndex - 1) * 68, y: -72 }
-  const index = event.seatIndex
-  if (seatCount === 1) return { x: 0, y: -212 }
-  if (seatCount === 2) return { x: index === 0 ? -95 : 95, y: -195 }
-  return { x: index === 0 ? -115 : index === 1 ? 0 : 115, y: index === 1 ? -228 : -195 }
+// พิกัดจริงบนจอ (window coords จาก measureInWindow) ของทุกช่องไพ่ — วัดครั้งเดียวตอนจอนี้ mount (ตำแหน่ง
+// UI ไม่ขยับระหว่างแมตช์/เลเวล วัดครั้งเดียวพอ ดู measureDealTargets ใน TierDSolo) เก็บไว้ใช้ทั้งตอนแจก
+// (deck→ตำแหน่งจริง) และตอนเก็บไพ่กลับกองหลังรู้ผลแพ้ชนะ (ตำแหน่งจริง→deck)
+type DealTargets = {
+  deck: Point
+  community: [Point[], Point[], Point[]]
+  hand: { pi: 0 | 1 | 2; ci: number; x: number; y: number }[]
+  ai: Point[][] // ai[seatIndex][pileIndex]
 }
 
-function DealFlight({ delay, targetOffset }: { delay: number; targetOffset: { x: number; y: number } }) {
+function targetCenterFor(event: DealEvent, targets: DealTargets): Point | null {
+  if (event.seat === 'community') return targets.community[event.pileIndex]?.[event.cardIndex] ?? null
+  if (event.seat === 'player') {
+    const hit = targets.hand.find(h => h.pi === event.pileIndex && h.ci === event.cardIndex)
+    return hit ? { x: hit.x, y: hit.y } : null
+  }
+  return targets.ai[event.seatIndex]?.[event.pileIndex] ?? null
+}
+
+// จุดที่วัดไม่ได้ (พลาดพลั้ง/มือถือรุ่นแปลก) ให้ fallback เป็น offset 0 (ไพ่ใบนั้นแค่ fade ที่เด็ค ไม่ลอย
+// ไปไหน) ดีกว่าเกมค้างทั้งกระดาน
+function offsetFromDeck(point: Point | null, deck: Point): Point {
+  return point ? { x: point.x - deck.x, y: point.y - deck.y } : ZERO_POINT
+}
+
+// การ์ดลอย 1 ใบ ใช้ร่วมกันทั้งตอนแจก (fromOffset={0,0}→toOffset จริง, fadeIn ตอนออกจากเด็ค) และตอนเก็บ
+// กลับ (fromOffset จริง→toOffset={0,0}, จางออกตอนถึงเด็คแทน ไม่ fadeIn ตอนเริ่ม เพราะไพ่เปิดอยู่แล้ว)
+function CardFlight({ delay, fromOffset, toOffset, fadeIn, flightMs, settleMs, fadeMs }: {
+  delay: number; fromOffset: Point; toOffset: Point; fadeIn: boolean
+  flightMs: number; settleMs: number; fadeMs: number
+}) {
   const motion = useRef(new Animated.Value(0)).current
   useEffect(() => {
     const animation = Animated.sequence([
       Animated.delay(delay),
-      Animated.timing(motion, { toValue: 1, duration: DEAL_FLIGHT_MS, useNativeDriver: true }),
-      Animated.delay(DEAL_SETTLE_MS),
-      Animated.timing(motion, { toValue: 2, duration: DEAL_FADE_MS, useNativeDriver: true }),
+      Animated.timing(motion, { toValue: 1, duration: flightMs, useNativeDriver: true }),
+      Animated.delay(settleMs),
+      Animated.timing(motion, { toValue: 2, duration: fadeMs, useNativeDriver: true }),
     ])
     animation.start()
     return () => animation.stop()
-  }, [delay, motion, targetOffset.x, targetOffset.y])
-  const translateX = motion.interpolate({ inputRange: [0, 1, 2], outputRange: [0, targetOffset.x, targetOffset.x] })
-  const translateY = motion.interpolate({ inputRange: [0, 1, 2], outputRange: [0, targetOffset.y, targetOffset.y] })
-  const opacity = motion.interpolate({ inputRange: [0, .15, 1, 2], outputRange: [0, 1, 1, 0] })
+  }, [delay, motion, fromOffset.x, fromOffset.y, toOffset.x, toOffset.y, flightMs, settleMs, fadeMs])
+  const translateX = motion.interpolate({ inputRange: [0, 1, 2], outputRange: [fromOffset.x, toOffset.x, toOffset.x] })
+  const translateY = motion.interpolate({ inputRange: [0, 1, 2], outputRange: [fromOffset.y, toOffset.y, toOffset.y] })
+  const opacity = fadeIn
+    ? motion.interpolate({ inputRange: [0, .15, 1, 2], outputRange: [0, 1, 1, 0] })
+    : motion.interpolate({ inputRange: [0, 1, 2], outputRange: [1, 1, 0] })
   return (
     <Animated.View style={[styles.dealFlightCard, { opacity, transform: [{ translateX }, { translateY }] }]}>
       <Image source={CARD_BACK_IMG} style={styles.dealFlightImage} resizeMode="cover" />
@@ -822,60 +1081,72 @@ function DealFlight({ delay, targetOffset }: { delay: number; targetOffset: { x:
   )
 }
 
-function DealIntroOverlay({ seatCount, communityCodes, handCodes, onComplete }: {
-  seatCount: number
-  communityCodes: [string[], string[], string[]]
-  handCodes: [string[], string[], string[]]
-  onComplete: () => void
-}) {
-  const dealEvents = useMemo(() => buildDealEvents(seatCount), [seatCount])
-  const phaseADuration = dealEvents.length * DEAL_STAGGER_MS + DEAL_FLIGHT_MS + DEAL_SETTLE_MS + DEAL_FADE_MS
-  const [revealPile, setRevealPile] = useState<0 | 1 | 2 | null>(null)
+function retireDurationFor(offsetCount: number): number {
+  return offsetCount * RETIRE_STAGGER_MS + RETIRE_FLIGHT_MS + RETIRE_SETTLE_MS + RETIRE_FADE_MS
+}
 
+// Phase A เท่านั้น (เด็ค+ไพ่ลอย) — deckRef ให้ parent วัดพิกัดจริงของเด็คเอง, events เป็น offset จริงที่
+// parent คำนวณมาให้แล้ว (null = ยังวัดพิกัดไม่ครบ จอมีแต่เด็คเปล่าๆ ไม่มีไพ่ลอยเลยสักใบ ไม่เริ่มจับเวลา
+// Phase A จนกว่าจะพร้อม) — Phase B (พลิกหงาย) พลิกการ์ดจริงที่ CommunityRow/PlayerHandView ตรงตำแหน่ง/
+// ขนาดเดียวกับตอนเล่นจริงแยกไปอยู่ที่ useDealReveal ด้านล่าง ไม่ใช่ overlay ลอยแยกอีกต่อไป
+function DealIntroOverlay({ deckRef, events, onComplete }: { deckRef: React.Ref<View>; events: Point[] | null; onComplete: () => void }) {
   useEffect(() => {
-    const timers = ([0, 1, 2] as const).map(pileIdx => setTimeout(() => setRevealPile(pileIdx), phaseADuration + 300 + pileIdx * REVEAL_PILE_GAP_MS))
-    const doneTimer = setTimeout(onComplete, phaseADuration + 300 + 2 * REVEAL_PILE_GAP_MS + REVEAL_FLIP_MS + 500)
-    return () => { timers.forEach(clearTimeout); clearTimeout(doneTimer) }
+    if (!events) return
+    const phaseADuration = events.length * DEAL_STAGGER_MS + DEAL_FLIGHT_MS + DEAL_SETTLE_MS + DEAL_FADE_MS
+    const doneTimer = setTimeout(onComplete, phaseADuration)
+    return () => clearTimeout(doneTimer)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phaseADuration])
+  }, [events])
 
   return (
     <View pointerEvents="none" style={styles.dealLayer}>
-      <View style={styles.dealDeck}><Image source={CARD_BACK_IMG} style={styles.dealDeckCard} resizeMode="cover" /></View>
-      {dealEvents.map((event, index) => (
-        <DealFlight key={index} delay={index * DEAL_STAGGER_MS} targetOffset={dealTargetOffset(event, seatCount)} />
+      <View ref={deckRef} style={styles.dealDeck}><Image source={CARD_BACK_IMG} style={styles.dealDeckCard} resizeMode="cover" /></View>
+      {events?.map((offset, index) => (
+        <CardFlight key={index} delay={index * DEAL_STAGGER_MS} fromOffset={ZERO_POINT} toOffset={offset} fadeIn flightMs={DEAL_FLIGHT_MS} settleMs={DEAL_SETTLE_MS} fadeMs={DEAL_FADE_MS} />
       ))}
-      {revealPile !== null && (
-        <View key={revealPile} style={styles.dealRevealGroup}>
-          <Text style={styles.dealRevealLabel}>G{revealPile + 1}</Text>
-          <View style={styles.dealRevealRow}>
-            {communityCodes[revealPile].map((code, i) => <AnimatedCardFlip key={`c-${i}`} cardKey={code} delay={i * 90} width={40} height={58} />)}
-            <View style={styles.dealRevealDivider} />
-            {handCodes[revealPile].map((code, i) => <AnimatedCardFlip key={`h-${i}`} cardKey={code} delay={i * 90} width={48} height={70} />)}
-          </View>
-        </View>
-      )}
     </View>
   )
 }
 
-// ไพ่คว่ำแทนมือผู้เล่นจริงระหว่างแจก (เลย์เอาต์คร่าวๆ ตาม Free mode ของ PlayerHandView — ไม่ต้อง
-// คำนวณ responsive layout จริงเพราะเป็นแค่ placeholder ชั่วคราว ไม่กดอะไรได้)
-function FaceDownHandPlaceholder() {
-  const pileSizes = [3, 3, 5]
-  const renderPile = (pi: number) => (
-    <View key={pi} style={styles.dealHandPileRow}>
-      {Array.from({ length: pileSizes[pi] }).map((_, ci) => (
-        <Image key={ci} source={CARD_BACK_IMG} style={[styles.dealHandCard, ci > 0 && styles.dealHandCardOverlap]} resizeMode="cover" />
+// เก็บไพ่กลับกองหลังรู้ผลแพ้ชนะแต่ละกอง (มติลุงเยาะ 2026-12-05) — ไพ่ทุกใบของกองที่หงายจบ (ผู้เล่น + AI
+// ทุกตัว + กองกลาง) ไหลจากตำแหน่งจริงกลับไปซ้อนใต้เด็ค แล้วจางหายไป ให้จอสะอาดขึ้นทีละกอง (ดู
+// buildRetireOffsets/retiringPile ใน TierDSolo — offsets คำนวณจาก dealTargets ตัวเดียวกับตอนแจก)
+function PileRetireOverlay({ offsets }: { offsets: Point[] }) {
+  return (
+    <View pointerEvents="none" style={styles.dealLayer}>
+      {offsets.map((offset, index) => (
+        <CardFlight key={index} delay={index * RETIRE_STAGGER_MS} fromOffset={offset} toOffset={ZERO_POINT} fadeIn={false} flightMs={RETIRE_FLIGHT_MS} settleMs={RETIRE_SETTLE_MS} fadeMs={RETIRE_FADE_MS} />
       ))}
     </View>
   )
-  return (
-    <View style={styles.dealHandPlaceholder}>
-      <View style={styles.dealHandTopRow}>{renderPile(0)}{renderPile(1)}</View>
-      {renderPile(2)}
-    </View>
-  )
+}
+
+// Phase B: พลิกหงายทีละกอง G1→G2→G3 (มติลุงเยาะ 2026-12-05) — คืน revealedThrough/flippingPile ให้
+// CommunityRow/PlayerHandView พลิกการ์ดจริงของตัวเองตรงตำแหน่ง/ขนาดเดียวกับตอนเล่นจริง (ไม่ใช่ overlay
+// ลอยแยกแบบเดิม) เริ่มทำงานเมื่อ active=true (Phase A/DealIntroOverlay จบแล้ว) เรียก onDone ตอนกองที่ 3
+// หงายเสร็จ — active=false (เริ่มแมตช์/เลเวลใหม่) รีเซ็ตกลับ 0/null ทันทีให้พร้อมสำหรับรอบถัดไป
+function useDealReveal(active: boolean, onDone: () => void) {
+  const [revealedThrough, setRevealedThrough] = useState<0 | 1 | 2 | 3>(0)
+  const [flippingPile, setFlippingPile] = useState<TierDGameNumber | null>(null)
+  const onDoneRef = useRef(onDone)
+  onDoneRef.current = onDone
+
+  useEffect(() => {
+    if (!active) { setRevealedThrough(0); setFlippingPile(null); return }
+    const timers: ReturnType<typeof setTimeout>[] = []
+    ;([1, 2, 3] as TierDGameNumber[]).forEach((pile, idx) => {
+      const flipAt = 300 + idx * (REVEAL_FLIP_MS + REVEAL_PILE_GAP_MS)
+      timers.push(setTimeout(() => setFlippingPile(pile), flipAt))
+      timers.push(setTimeout(() => {
+        setRevealedThrough(pile)
+        setFlippingPile(null)
+        if (pile === 3) onDoneRef.current()
+      }, flipAt + REVEAL_FLIP_MS))
+    })
+    return () => timers.forEach(clearTimeout)
+  }, [active])
+
+  return { revealedThrough, flippingPile }
 }
 
 // --- Overlay shell (Match/Level summary) ---
@@ -889,8 +1160,8 @@ function CenterOverlay({ children }: { children: React.ReactNode }) {
 
 // COMBO/SUPER COMBO + mission streak ถูกคำนวณปิดท้ายตอน commitCurrentGame() ของ G3 แล้ว (ผ่าน
 // commitTierDCombo) ก่อน finishMatch() จะสร้าง session ของ match ถัดไป — ของ match ที่เพิ่งจบ
-// เลยยังอ่านได้จาก session.state ตรงๆ ไม่ว่าจะโผล่ใน MatchSummaryOverlay (Match 1-2) หรือ
-// LevelCompleteOverlay (Match 3 ซึ่งไม่มี MatchSummaryOverlay คั่นก่อนจบ Level)
+// เลยยังอ่านได้จาก session.state ตรงๆ ใน MatchSummaryOverlay (Match 1-2) — ของ Match 3 (จบ Level)
+// ไม่โชว์ combo แยกอีกต่อไปตั้งแต่เปลี่ยนมาใช้ TierDSoloResult (มติลุงเยาะ 2026-12-05)
 function comboSummaryLine(session: TierDSoloSession): string | null {
   const bonus = session.state.comboBonuses?.[TIER_D_SOLO_HUMAN_ID] ?? 0
   const streakBonus = session.state.missionStreakBonusAward ?? 0
@@ -916,54 +1187,16 @@ function MatchSummaryOverlay({ session, matchNumber, scores, onContinue }: { ses
   )
 }
 
-function LevelCompleteOverlay({ session, level, outcome, onNextLevel, onExit, onOpenAnalysis }: {
-  session: TierDSoloSession
-  level: number
-  outcome: { playerWon: boolean; rewardedItems: { item: TierDItemKey; quantity: number }[]; milestoneTokensGranted: number }
-  onNextLevel: () => void
-  onExit: () => void
-  onOpenAnalysis: () => void
-}) {
-  const combo = comboSummaryLine(session)
-  return (
-    <View>
-      {outcome.playerWon ? (
-        <>
-          <Text style={styles.levelUpBanner}>LEVEL UP!</Text>
-          <Text style={styles.sectionHint}>Level {level + 1} unlocked.</Text>
-        </>
-      ) : (
-        <Text style={styles.levelFailedBanner}>LEVEL NOT CLEARED - try Level {level} again.</Text>
-      )}
-
-      {combo && <Text style={styles.comboBanner}>{combo}</Text>}
-
-      <SoloLevelRewardSummary
-        rewardedItems={outcome.rewardedItems}
-        milestoneTokensGranted={outcome.milestoneTokensGranted}
-        styles={{ rewardBox: styles.rewardBox, rewardTitle: styles.rewardTitle, rewardLine: styles.rewardLine, milestoneLine: styles.milestoneLine }}
-      />
-
-      {/* Post-match Analysis ฟรีให้ทุกคน (มติลุงเยาะ 2026-12-04) - เปิดได้ทั้งชนะและแพ้ */}
-      <GameActionButton label="MATCH ANALYSIS" variant="secondary" onPress={onOpenAnalysis} accessibilityLabel="Open match analysis" style={styles.overlayButtonGap} />
-
-      {outcome.playerWon ? (
-        <>
-          <GameActionButton label={`PLAY LEVEL ${level + 1}`} onPress={onNextLevel} accessibilityLabel={`Play Level ${level + 1}`} style={styles.overlayButtonGap} />
-          <GameActionButton label="SAVE & EXIT" variant="secondary" onPress={onExit} accessibilityLabel="Save and exit" style={styles.overlayButtonGap} />
-        </>
-      ) : (
-        // แพ้ = กลับไปเลือกโหมดใหม่ของ level เดิมเสมอ (ไม่เล่นต่อในหน้านี้ตรงๆ แล้ว) — ให้สลับไปลอง
-        // Stack แทนได้จาก mode-select ตามมติ Chunk 3 (ดู docs/reference/stack_prototype.html)
-        <GameActionButton label="CONTINUE" onPress={onExit} accessibilityLabel="Continue" style={styles.overlayButtonGap} />
-      )}
-    </View>
-  )
-}
-
 const styles = StyleSheet.create({
   table: { flex: 1 },
   analysisOverlay: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 },
+  // หน้า Level Cleared เดิม (TierDSoloResult, มติลุงเยาะ 2026-12-05) — เต็มจอ ซ้อนบนทุกอย่างรวม VFX
+  // แจกไพ่/เก็บไพ่กลับกอง (zIndex 65/70) เพราะเป็นสถานะจบเกมจริง ไม่ต้องเห็นโต๊ะด้านหลังอีก
+  levelResultLayer: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 80, elevation: 80, backgroundColor: 'rgba(7,21,13,.92)' },
+  levelResultTopBar: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: 16, zIndex: 2 },
+  levelResultTopLinks: { flexDirection: 'row', justifyContent: 'space-between' },
+  levelResultLink: { color: GOLD, fontWeight: '800', fontSize: 12, letterSpacing: 0.5, paddingVertical: 10, paddingHorizontal: 6 },
+  levelResultMilestone: { textAlign: 'center', color: GREEN_HI, fontSize: 13, fontWeight: '800', marginTop: 4 },
   exitLink: { color: GOLD, fontWeight: '800', fontSize: 11, letterSpacing: 0.5 },
   infoLine: { color: TEXT_FAINT, fontSize: 11, textAlign: 'center', marginTop: -2, marginBottom: 2 },
   sectionHint: { color: TEXT_DIM, fontSize: 13, marginBottom: 8, lineHeight: 18 },
@@ -1015,29 +1248,12 @@ const styles = StyleSheet.create({
 
   // VFX แจกไพ่ตอนเริ่มแมตช์ (ดู DealIntroOverlay) — เด็ค+ไพ่ลอยเป็น absoluteFill ซ้อนบนโต๊ะทั้งหมด
   dealLayer: { ...StyleSheet.absoluteFill, zIndex: 65, elevation: 65, alignItems: 'center' },
-  dealDeck: { position: 'absolute', bottom: 230, left: '50%', marginLeft: -15 },
+  dealDeck: { position: 'absolute', top: '50%', marginTop: -21, left: '50%', marginLeft: -15 },
   dealDeckCard: { width: 30, height: 42, borderRadius: 4, borderWidth: 1, borderColor: 'rgba(255,215,106,.6)' },
-  dealFlightCard: { position: 'absolute', bottom: 230, left: '50%', marginLeft: -15 },
+  dealFlightCard: { position: 'absolute', top: '50%', marginTop: -21, left: '50%', marginLeft: -15 },
   dealFlightImage: { width: 30, height: 42, borderRadius: 4 },
-  dealRevealGroup: { position: 'absolute', top: '38%', alignItems: 'center' },
-  dealRevealLabel: { color: GOLD_ALT, fontSize: 13, fontWeight: '900', letterSpacing: 1, marginBottom: 6 },
-  dealRevealRow: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  dealRevealDivider: { width: 1, height: 44, backgroundColor: 'rgba(255,215,106,.6)', marginHorizontal: 8 },
-  // placeholder ไพ่คว่ำแทนมือผู้เล่นจริงระหว่างแจก (ดู FaceDownHandPlaceholder)
-  dealHandPlaceholder: { alignItems: 'center', gap: 6, paddingVertical: 14 },
-  dealHandTopRow: { flexDirection: 'row', gap: 16 },
-  dealHandPileRow: { flexDirection: 'row', alignItems: 'center' },
-  dealHandCard: { width: 62, height: 90, borderRadius: 4, borderWidth: 1, borderColor: 'rgba(201,168,76,.65)' },
-  dealHandCardOverlap: { marginLeft: -24 },
 
   scoreLine: { color: TEXT, fontSize: 15, fontWeight: '600', marginBottom: 6, textAlign: 'center' },
-  levelUpBanner: { color: GOLD, fontSize: 28, fontWeight: '900', textAlign: 'center', marginBottom: 6, letterSpacing: 1.5 },
-  levelFailedBanner: { color: RED, fontSize: 17, fontWeight: '800', textAlign: 'center', marginBottom: 12 },
-  rewardBox: { backgroundColor: PANEL, borderRadius: 12, borderWidth: 1, borderColor: BORDER, padding: 12, marginTop: 14, marginBottom: 14 },
-  rewardTitle: { color: GOLD_ALT, fontSize: 13, fontWeight: '700', marginBottom: 6 },
-  rewardLine: { color: TEXT_DIM, fontSize: 13, marginBottom: 2, textTransform: 'capitalize' },
-  milestoneLine: { color: GREEN_HI, fontSize: 14, fontWeight: '700', textAlign: 'center', marginTop: 12 },
-  overlayButtonGap: { marginTop: 8 },
 
   overlayBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,.72)', padding: 20 },
   overlayCard: { width: '100%', maxWidth: 420, backgroundColor: BG_ALT, borderRadius: 16, borderWidth: 2, borderColor: GOLD, padding: 20 },

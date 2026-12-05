@@ -29,6 +29,11 @@ export interface BossHandRowProps {
   showPileLabels?: boolean
   /** The outer hand frame can be hidden without changing individual card borders. */
   showFrame?: boolean
+  // Rise deal/retire VFX (มติลุงเยาะ 2026-12-05): กอง pi (0-indexed) ที่อยู่ใน hiddenPiles จะไม่ render
+  // ไพ่เลยสักใบ (ไม่ใช่คว่ำ) — opt-in ล้วน (ไม่ส่ง = พฤติกรรมเดิมทุกประการทุก Tier ที่ใช้ component นี้)
+  hiddenPiles?: number[]
+  // ให้ parent ขอพิกัดจริงของกอง pi (0-indexed) ทั้งกลุ่ม ใช้คำนวณปลายทาง/ต้นทางของไพ่ลอย VFX
+  registerPileRef?: (pi: number, ref: any) => void
 }
 
 const BossHandRow: React.FC<BossHandRowProps> = ({
@@ -42,12 +47,16 @@ const BossHandRow: React.FC<BossHandRowProps> = ({
   twoRows = false,
   showPileLabels = true,
   showFrame = true,
+  hiddenPiles = [],
+  registerPileRef,
 }) => {
   // offset เริ่มต้นของแต่ละกองใน array revealed แบบ flatten
   const startIdx = [0, pileSizes[0], pileSizes[0] + pileSizes[1]]
 
-  const pile = (cnt:number, pi:number) => (
-        <View key={pi} style={styles.pileGroup}>
+  const pile = (cnt:number, pi:number) => {
+    const hidden = hiddenPiles.includes(pi)
+    return (
+        <View key={pi} ref={(ref: any) => registerPileRef?.(pi, ref)} style={styles.pileGroup}>
           {showPileLabels ? <Text style={styles.pileLabel}>P{pi + 1}</Text> : null}
           <View style={styles.row}>
             {Array.from({ length: cnt }).map((_, ci) => {
@@ -60,19 +69,23 @@ const BossHandRow: React.FC<BossHandRowProps> = ({
                   style={[
                     styles.card,
                     { width: cardW, height: cardH, borderRadius: cardW * 0.14, marginLeft: ml },
+                    hidden && styles.cardHidden,
                   ]}
                 >
-                  <Image
-                    source={faceUp ? cardImages[code as string] : cardBack}
-                    style={{ width: cardW, height: cardH }}
-                    resizeMode="cover"
-                  />
+                  {!hidden && (
+                    <Image
+                      source={faceUp ? cardImages[code as string] : cardBack}
+                      style={{ width: cardW, height: cardH }}
+                      resizeMode="cover"
+                    />
+                  )}
                 </View>
               )
             })}
           </View>
         </View>
-      )
+    )
+  }
 
   return (
     <View style={[styles.frame,twoRows&&styles.twoRowFrame,!showFrame&&styles.frameBorderHidden]}>
@@ -109,6 +122,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   frameBorderHidden: { borderWidth: 0, backgroundColor: 'transparent' },
+  // hiddenPiles (ดู comment ที่ BossHandRowProps): ลบพื้นหลัง/กรอบของ styles.card ทิ้งด้วย ไม่งั้นเห็น
+  // กล่องเขียวเข้ม+กรอบทองเปล่าๆ ดูเหมือนมีไพ่คว่ำอยู่แล้ว
+  cardHidden: { backgroundColor: 'transparent', borderWidth: 0 },
 })
 
 export default BossHandRow
