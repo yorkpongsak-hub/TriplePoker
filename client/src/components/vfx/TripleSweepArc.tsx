@@ -1,11 +1,20 @@
 import React, { useEffect, useRef } from 'react'
-import { Animated, Easing, StyleSheet, Text, View } from 'react-native'
+import { Animated, Dimensions, Easing, StyleSheet, Text, View } from 'react-native'
 import Svg, { Path } from 'react-native-svg'
 import { audio } from '../../audio/AudioManager'
 import { AudioEvent } from '../../audio/audioEvents'
 
 const LABEL = 'TRIPLE SWEEP'
 const DURATION_MS = 3500
+const BOLT_PATH = 'M20 0 L4 58 L16 58 L0 140 L34 70 L18 70 Z'
+// บอลต์สูงพอๆ กับจอจริง (ไม่ใช่เลขตายตัว) — มติลุงเยาะ 2026-12-06: เดิมฟ้าแลบบีบอยู่แค่แถบ 185px เดียวกับ
+// แถบ "TRIPLE SWEEP" ทำให้มองแทบไม่เห็นฟ้าผ่า เหลือแต่จอสว่างวาบเต็มจอดูเหมือนบั๊ก — ย้ายฟ้าผ่าออกมาเป็น
+// เลเยอร์แยกเต็มจอ ให้เป็นพระเอกของเอฟเฟกต์แทนจอแฟลช
+const SCREEN_H = Dimensions.get('window').height
+const BOLT_H = SCREEN_H * 0.6
+const BOLT_GLOW_W = 50
+const BOLT_CORE_W = 28
+const BOLT_CORE_LEFT = (BOLT_GLOW_W - BOLT_CORE_W) / 2
 
 /**
  * Table-local, non-modal Triple Sweep title arranged along an upward arc.
@@ -44,13 +53,15 @@ export default function TripleSweepArc({ scores, onFinish, lightningFlash = fals
 
   // ไฟแฟลช+ฟ้าผ่า (lightningFlash) — ตั้งเวลาให้แสงวาบจริงมาก่อนเสียงฟ้าผ่าเล็กน้อย (แสงเร็วกว่าเสียงใน
   // ธรรมชาติ) double-flash แรกสั้นๆ แล้วค่อยเฟดลง ตรงกับจังหวะเสียง TRIPLE_SWEEP_THUNDER ที่ 260ms ด้านบน
+  // — ลดความสว่างสูงสุดลงมาก (มติลุงเยาะ 2026-12-06: เดิมวาบเกือบเต็ม 100% ดูเหมือนจอค้าง/บั๊ก) ให้จอแค่
+  // สว่างขึ้นเป็น "แสงแวดล้อมจากฟ้าผ่า" ประกอบฟ้าผ่า (boltLayer) ที่เป็นพระเอกจริงแทน
   useEffect(() => {
     if (!lightningFlash) return
     const flashAnim = Animated.sequence([
-      Animated.timing(flash, { toValue: 1, duration: 70, useNativeDriver: true }),
-      Animated.timing(flash, { toValue: .12, duration: 70, useNativeDriver: true }),
-      Animated.timing(flash, { toValue: .85, duration: 60, useNativeDriver: true }),
-      Animated.timing(flash, { toValue: 0, duration: 320, useNativeDriver: true }),
+      Animated.timing(flash, { toValue: .5, duration: 55, useNativeDriver: true }),
+      Animated.timing(flash, { toValue: .08, duration: 70, useNativeDriver: true }),
+      Animated.timing(flash, { toValue: .32, duration: 55, useNativeDriver: true }),
+      Animated.timing(flash, { toValue: 0, duration: 300, useNativeDriver: true }),
     ])
     const boltAnim = Animated.sequence([
       Animated.timing(bolt, { toValue: 1, duration: 90, useNativeDriver: true }),
@@ -74,26 +85,31 @@ export default function TripleSweepArc({ scores, onFinish, lightningFlash = fals
   const scoreScale = progress.interpolate({ inputRange: [0, .2, 1], outputRange: [.55, 1.3, 1.04] })
 
   const boltScale = bolt.interpolate({ inputRange: [0, 1], outputRange: [.7, 1] })
-  // flash \u0e40\u0e1b\u0e47\u0e19 sibling \u0e41\u0e22\u0e01\u0e08\u0e32\u0e01 root \u0e15\u0e31\u0e49\u0e07\u0e43\u0e08 (\u0e44\u0e21\u0e48\u0e0b\u0e49\u0e2d\u0e19\u0e2d\u0e22\u0e39\u0e48\u0e02\u0e49\u0e32\u0e07\u0e43\u0e19) \u0e40\u0e1e\u0e23\u0e32\u0e30 root \u0e16\u0e39\u0e01\u0e08\u0e33\u0e01\u0e31\u0e14\u0e2a\u0e39\u0e07 185px \u0e44\u0e27\u0e49\u0e41\u0e25\u0e49\u0e27\u0e2a\u0e33\u0e2b\u0e23\u0e31\u0e1a
-  // \u0e41\u0e16\u0e1a "TRIPLE SWEEP"+\u0e04\u0e30\u0e41\u0e19\u0e19 \u2014 \u0e16\u0e49\u0e32\u0e27\u0e32\u0e07\u0e44\u0e1f\u0e41\u0e1f\u0e25\u0e0a\u0e44\u0e27\u0e49\u0e02\u0e49\u0e32\u0e07\u0e43\u0e19\u0e08\u0e30\u0e01\u0e25\u0e32\u0e22\u0e40\u0e1b\u0e47\u0e19\u0e41\u0e1f\u0e25\u0e0a\u0e41\u0e04\u0e48\u0e41\u0e16\u0e1a\u0e19\u0e31\u0e49\u0e19\u0e41\u0e17\u0e19\u0e17\u0e35\u0e48\u0e08\u0e30\u0e27\u0e32\u0e1a\u0e17\u0e31\u0e48\u0e27\u0e08\u0e2d\u0e08\u0e23\u0e34\u0e07\u0e46
+  // flash/boltLayer เป็น sibling แยกจาก root ตั้งใจ (ไม่ซ้อนอยู่ข้างใน) เพราะ root ถูกจำกัดสูงแค่ 185px ไว้
+  // แล้วสำหรับแถบ "TRIPLE SWEEP"+คะแนน — ถ้าวางไว้ข้างในจะกลายเป็นแค่แถบนั้นแทนที่จะเต็มจอจริงๆ — ลำดับชั้น
+  // (มติลุงเยาะ 2026-12-06): boltLayer (ฟ้าผ่าตัวจริง) ซ้อนบนสุด เหนือ flash (แสงแวดล้อม) เหนือ root (ข้อความ)
+  // ให้ฟ้าผ่าคมชัดมองเห็นได้แม้ตอนจอสว่างขึ้นพร้อมกัน ไม่ใช่จอสว่างกลืนฟ้าผ่าแบบเดิม
   return <>
     {lightningFlash && <Animated.View pointerEvents="none" style={[s.flash, { opacity: flash }]} />}
+    {lightningFlash && (
+      <View pointerEvents="none" style={s.boltLayer}>
+        {scores.map(score => (
+          <Animated.View key={score.game} style={[s.boltWrap, { opacity: bolt, transform: [{ scale: boltScale }] }]}>
+            <Svg width={BOLT_GLOW_W} height={BOLT_H} viewBox="0 0 34 140" preserveAspectRatio="none" style={s.boltGlow}>
+              <Path d={BOLT_PATH} fill="#BFE3FF" opacity={0.55} />
+            </Svg>
+            <Svg width={BOLT_CORE_W} height={BOLT_H} viewBox="0 0 34 140" preserveAspectRatio="none" style={[s.boltCore, { left: BOLT_CORE_LEFT }]}>
+              <Path d={BOLT_PATH} fill="#F5FBFF" stroke="#FFD76A" strokeWidth={1.5} />
+            </Svg>
+          </Animated.View>
+        ))}
+      </View>
+    )}
     <Animated.View
       pointerEvents="none"
       accessibilityLabel="Triple Sweep"
       style={[s.root, { opacity, transform: [{ scale }] }]}
     >
-      {lightningFlash && (
-        <View pointerEvents="none" style={s.boltLayer}>
-          {scores.map((score, index) => (
-            <Animated.View key={score.game} style={[s.boltWrap, { left: 20 + index * 90, opacity: bolt, transform: [{ scale: boltScale }] }]}>
-              <Svg width={34} height={140} viewBox="0 0 34 140">
-                <Path d="M20 0 L4 58 L16 58 L0 140 L34 70 L18 70 Z" fill="#FFE98A" stroke="#FFD76A" strokeWidth={1.5} />
-              </Svg>
-            </Animated.View>
-          ))}
-        </View>
-      )}
       <View style={s.arc}>
         {[...LABEL].map((character, index) => {
           const middle = (LABEL.length - 1) / 2
@@ -111,10 +127,15 @@ export default function TripleSweepArc({ scores, onFinish, lightningFlash = fals
 }
 
 const s = StyleSheet.create({
-  // lightningFlash (opt-in) — วาบทั่วจอจริง ไม่ผูกกับ root ที่สูงจำกัดแค่ 185px (ดู comment ที่ return)
-  flash: { ...StyleSheet.absoluteFill, backgroundColor: '#FFF6D2', zIndex: 31, elevation: 31 },
-  boltLayer: { ...StyleSheet.absoluteFill, alignItems: 'center' },
-  boltWrap: { position: 'absolute', top: -70 },
+  // lightningFlash (opt-in) — วาบทั่วจอจริง ไม่ผูกกับ root ที่สูงจำกัดแค่ 185px (ดู comment ที่ return) —
+  // โทนฟ้าอมขาวเย็น (เดิม #FFF6D2 โทนครีมอุ่น) ให้เข้ากับฟ้าผ่าจริง ไม่ใช่แค่จอสว่างสีแปลกๆ
+  flash: { ...StyleSheet.absoluteFill, backgroundColor: '#D7E8FF', zIndex: 31, elevation: 31 },
+  // zIndex สูงกว่า flash (31) ให้ฟ้าผ่าโชว์ทับแสงแวดล้อมได้ชัด — แถวฟ้าผ่ากางเต็มความกว้างจอด้วย space-evenly
+  // (ไม่ใช่ left คำนวณเองแบบเดิมที่ชนจอแคบ) แต่ละเส้นสูงเกือบเต็มจอ (BOLT_H) ไม่ใช่ไอคอนเล็กๆ แถบเดียวอีกต่อไป
+  boltLayer: { ...StyleSheet.absoluteFill, zIndex: 32, elevation: 32, flexDirection: 'row', justifyContent: 'space-evenly', alignItems: 'flex-start' },
+  boltWrap: { position: 'relative', width: BOLT_GLOW_W, height: BOLT_H },
+  boltGlow: { position: 'absolute', top: 0, left: 0 },
+  boltCore: { position: 'absolute', top: 0 },
   root: { position: 'absolute', top: '15%', marginTop: 30, left: 0, right: 0, height: 185, zIndex: 30, elevation: 30, alignItems: 'center', justifyContent: 'center' },
   arc: { width: 300, height: 105, position: 'relative' },
   letter: { position: 'absolute', color: '#FFF0A8', fontSize: 31, fontWeight: '900', textShadowColor: '#FF9D00', textShadowRadius: 12 },

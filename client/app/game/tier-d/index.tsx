@@ -265,6 +265,9 @@ export default function TierDSolo() {
   // ตอนจบ handleContinue() เอง (เขียนซ้ำไม่ทัน การ์ดกันต้องอยู่ยันจน React commit จริง) ใช้ effect ด้านล่าง
   // (ผูกกับ phase/resolution ที่เปลี่ยนจริงหลัง commit) เป็นตัว reset แทน
   const continuingRef = useRef(false)
+  // callback ที่ค้างไว้ให้ WinStreakSun's onFinish เรียกต่อ (ดู comment ที่ handleContinue's
+  // level_complete branch) — null เมื่อไม่มีอะไรรอ (เช่น path YOU_WIN ธรรมดาใช้ setTimeout ตรงๆ ไม่ผ่าน ref นี้)
+  const pendingLevelFinalizeRef = useRef<(() => void) | null>(null)
   const itemStock = usePlayerStore(state => state.profile?.tierDSolo.items)
   // currentWinStreak อ่านสดจาก store เสมอ (อัปเดตแล้วจริงภายใน completeLevel() ก่อนหน้านี้แล้ว) ใช้โชว์
   // "STREAK" stat ใน TierDSoloResult ตรงกับตัวเลขเดียวกันที่ WinStreakSun ใช้ตัดสินใจโชว์ด้านบน
@@ -691,9 +694,26 @@ export default function TierDSolo() {
       // ชนะ Level: ถ้ามี win streak ที่น่าฉลอง (เกณฑ์เดียวกับของเดิม - ต่อเนื่อง 3 เกมขึ้นไป) โชว์
       // WinStreakSun แทน YOU_WIN ธรรมดา (ทั้งคู่เป็น full-screen overlay โชว์ซ้อนกันไม่ได้)
       const streak = usePlayerStore.getState().profile?.tierDSolo.currentWinStreak ?? 0
-      if (streak >= 3) setWinStreakCount(streak)
-      else setComboBurst({ eventKey: `${matchKeyPart}-win`, kind: 'YOU_WIN', bonus: 0 })
-    } else if (comboTotal > 0) {
+      // มติลุงเยาะ 2026-12-06: เอฟเฟกต์ YOU_WIN/WinStreakSun เดิม setPhase('levelComplete') ทันทีในฟังก์ชัน
+      // เดียวกับที่ setComboBurst/setWinStreakCount ทำให้ 2 หน้าซ้อนกันพอดี (VFX "You win" โผล่พร้อมหน้า
+      // Level Cleared เลย ดูเหมือนบั๊ก) — ของใหม่: หน่วง setPhase ไว้ก่อน ให้ VFX เล่นจบขณะยังอยู่หน้าสรุปไพ่
+      // 3 กอง (matchPileSummary ไม่เคลียร์ตราบใด phase ยังเป็น 'revealed') ค่อยเปลี่ยนไปหน้า Level Cleared
+      const elapsedMs = Date.now() - session.levelStartedAt
+      const finalizeLevelComplete = () => {
+        setLevelElapsedMs(elapsedMs)
+        setLevelOutcome(outcome)
+        setPhase('levelComplete')
+      }
+      if (streak >= 3) {
+        pendingLevelFinalizeRef.current = finalizeLevelComplete // WinStreakSun's onFinish เรียกต่อเอง
+        setWinStreakCount(streak)
+      } else {
+        setComboBurst({ eventKey: `${matchKeyPart}-win`, kind: 'YOU_WIN', bonus: 0 })
+        setTimeout(finalizeLevelComplete, YOU_WIN_SHOWCASE_MS) // ครอบคลุม ComboCardBurst's ~2.05s burst
+      }
+      return
+    }
+    if (comboTotal > 0) {
       setComboBurst({ eventKey: `${matchKeyPart}-combo`, kind: comboKind === 'SUPER_COMBO' ? 'SUPER_COMBO' : 'COMBO', bonus: comboTotal })
     }
     if (outcome.kind === 'next_match') {
@@ -1033,7 +1053,11 @@ export default function TierDSolo() {
 
           {comboBurst && <ComboCardBurst eventKey={comboBurst.eventKey} kind={comboBurst.kind} bonus={comboBurst.bonus} />}
           {tripleSweep && <TripleSweepArc scores={tripleSweep.scores} onFinish={() => setTripleSweep(null)} lightningFlash />}
-          {winStreakCount !== null && <WinStreakSun count={winStreakCount} onFinish={() => setWinStreakCount(null)} />}
+          {winStreakCount !== null && <WinStreakSun count={winStreakCount} onFinish={() => {
+            setWinStreakCount(null)
+            pendingLevelFinalizeRef.current?.() // เปลี่ยนไปหน้า Level Cleared ต่อเมื่อ WinStreakSun เล่นจบจริง
+            pendingLevelFinalizeRef.current = null
+          }} />}
         </View>
       </SharedGameTableSurface>
     </SharedGameTableFrame>
@@ -1266,6 +1290,9 @@ const DEAL_FLIGHT_MS = 480
 const DEAL_SETTLE_MS = 140
 const REVEAL_FLIP_MS = 650
 const REVEAL_PILE_GAP_MS = 850
+// ComboCardBurst's YOU_WIN เล่น ~2050ms (strongBurst, ดู ComboCardBurst.tsx) + delay เริ่ม 40ms —
+// เผื่อ buffer เล็กน้อยกันตัดจบพอดีเป๊ะ (ดู comment ที่ handleContinue's level_complete branch)
+const YOU_WIN_SHOWCASE_MS = 2200
 // ไพ่ไหลไปกองทิ้งหลังรู้ผลแพ้ชนะแต่ละกอง (มติลุงเยาะ 2026-12-05) — ไวกว่าตอนแจกเพราะเป็นแค่ VFX เก็บกวาด
 // จอ ไม่ต้องให้ผู้เล่นตามอ่านไพ่เหมือนตอนแจก
 const RETIRE_STAGGER_MS = 90
