@@ -10,7 +10,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { InteractionManager, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router, useLocalSearchParams } from 'expo-router'
-import Animated, { Easing, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated'
+import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated'
 import Card, { type Suit as UiSuit, type Value as UiValue } from '../../../src/components/game/Card'
 import {
   isJoker, isFree, isCovTop, lockedB, isFaceDown, comm, ai, pileCards, rankName, getCachedLevel,
@@ -65,6 +65,37 @@ function cardFace(card: StackCard, w: number, h: number, faceDown: boolean, bord
   return <Card variant="face" suit={SUIT_MAP[card.suit]} value={VALUE_MAP[card.rank]} width={w} height={h} style={borderColor ? { borderWidth: 2, borderColor } : undefined} />
 }
 
+type FlightRect = { x: number; y: number; w: number; h: number }
+type CardFlightState = { card: StackCard; destSlot: number; from: FlightRect; to: FlightRect }
+
+// VFX ไพ่ลอยจาก tile บนกระดานไปยัง slot ที่วางจริง (มติลุงเยาะ 2026-12-06 — เลือก Full System: วัดพิกัดจริง
+// บนจอด้วย measureInWindow ทั้งต้นทาง/ปลายทาง ไม่ใช่สูตรคำนวณเอง เพราะกระดาน Stack มีเลเยอร์ (z) ซ้อนทแยงกัน
+// คำนวณเองเสี่ยงเพี้ยน) — from/to เป็นพิกัด "สัมพัทธ์กับ root" แล้ว (หักลบ root's window origin ออกตั้งแต่
+// ตอน trigger ดู triggerCardFlight) แอนิเมชันใช้ translate+scale ไม่ re-layout ทุกเฟรม (ตรงกับ pattern
+// shakeStyle/burstStyle เดิมของไฟล์นี้) การ์ดที่ลอยเป็นหน้าไพ่จริง ไม่ใช่การ์ดคว่ำ เพราะต้นทาง/ปลายทางทั้งคู่
+// เห็นหน้าไพ่จริงอยู่แล้ว ไม่ต้องจำลองจาง/ปรากฏแบบ deal VFX ของ duel.tsx
+function CardFlightVFX({ flight, progress }: { flight: CardFlightState; progress: ReturnType<typeof useSharedValue<number>> }) {
+  const style = useAnimatedStyle(() => {
+    const t = progress.value
+    const scale = flight.from.w > 0 ? 1 + (flight.to.w / flight.from.w - 1) * t : 1
+    return {
+      transform: [
+        { translateX: (flight.to.x - flight.from.x) * t },
+        { translateY: (flight.to.y - flight.from.y) * t },
+        { scale },
+      ],
+    }
+  }, [flight])
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[styles.cardFlightLayer, { left: flight.from.x, top: flight.from.y, width: flight.from.w, height: flight.from.h }, style]}
+    >
+      {cardFace(flight.card, flight.from.w, flight.from.h, false)}
+    </Animated.View>
+  )
+}
+
 // พอร์ตเทคนิค rise+fade ของ ArenaOverlays.tsx's PileRevealOverlay (Reanimated withTiming) มาใช้กับ
 // banner บอกชื่อมือที่ชนะของ Stack — แสดงเฉพาะช่วง winVfx.phase==='reveal' เท่านั้น
 function WinRevealBanner({ pending, aiScore }: { pending: StackPendingWin; aiScore: number }) {
@@ -105,16 +136,24 @@ function fmtTime(ms: number): string {
  * เห็น 0.6*cw/ใบ): AI 3 ใบ=cw*(1+0.6*2)=2.2cw · กองกลาง 2 ใบ=cw*(1+0.6)=1.6cw รวม 3.8cw + gap 1 ช่อง
  * (styles.duelGroupGap.marginLeft=10) + padding กล่อง duel (styles.duel.padding=10, ซ้าย+ขวา=20)
  *
- * capCwPlayer: slot ผู้เล่น 5 ใบ แถวเดี่ยวไม่มีกลุ่มอื่นแย่ง: cw*(1+0.6*4)=3.4cw + padding กล่อง playerBox
- * (styles.playerBox.paddingHorizontal=10, ซ้าย+ขวา=20 เหมือน duel — ไม่มี gap เพราะมีกลุ่มเดียว)
+ * capCwPlayer: slot ผู้เล่น 5 ใบ ห่างกันเป็น gap จริงไม่ซ้อนทับกัน (มติลุงเยาะ 2026-12-05 รอบที่สี่ — เดิม
+ * overlap แบบเดียวกับ AI/กองกลาง แต่ลุงเยาะขอให้ slot ผู้เล่นเห็นแยกชัดแต่ละใบ): 5*cw + 4 ช่องว่าง
+ * (styles.playerRow.gap=6) + padding กล่อง playerBox (styles.playerBox.paddingHorizontal=10, ซ้าย+ขวา=20)
  *
  * groupK (อัตราส่วนความกว้างเพดาน 1.25) ใช้ร่วมกันทั้ง AI/กองกลาง/ผู้เล่น (คนละ cap แต่สูตรสเกลเดียวกัน
  * เหมือนเดิมก่อนแก้รอบนี้) ส่วน boardK **มติลุงเยาะ 2026-12-05 (รอบที่สาม): ลบเพดาน 1.6 ออกทั้งหมด** —
  * ลุงเยาะเทสจริงแล้วพบว่าหลาย layout (โดยเฉพาะ 100 เลเวลแรกที่ฐานไพ่ไม่กว้างมาก) ชน cap 1.6 ก่อนที่จะเต็ม
  * ความกว้างจอจริง ทำให้ไพ่ดูเล็กทั้งที่ยังมีที่ว่างด้านข้างเหลือ — ตอนนี้ k = ratioW ตรงๆ (เต็มความกว้างกล่อง
- * Stack เสมอ ไม่ว่า layout จะกว้างแค่ไหน) เหลือแค่ floor 0.3 กันบอร์ดเล็กเกินไปตอนพื้นที่แคบจริงๆ ส่วน loop
- * ปรับความสูงด้านล่างยังคงไว้เหมือนเดิม กันไพ่สูงล้นจอแนวตั้ง (เต็มความกว้างได้เสมอ แต่ความสูงยังถูกจำกัดถ้า
- * layout สูงเกินพื้นที่ felt ที่เหลือจริง) */
+ * Stack เสมอ ไม่ว่า layout จะกว้างแค่ไหน) เหลือแค่ floor 0.3 กันบอร์ดเล็กเกินไปตอนพื้นที่แคบจริงๆ
+ *
+ * **บั๊กจริงที่เจอ 2026-12-05 (รอบที่สี่ — ลุงเยาะเทสแล้วยังเห็นที่ว่างด้านข้างเท่าเดิม ลบ cap 1.6 ไปแล้วไม่
+ * ช่วย): onFeltLayout ผูกกับ `boardWrap` ซึ่งเป็น flex:1 sibling ของ `fbar` ใน `felt` (column flex) —
+ * Yoga (RN layout engine) หักพื้นที่จริงของ fbar ออกจาก feltH ให้แล้วโดยอัตโนมัติก่อนส่งค่ามาถึงที่นี่ การ
+ * บวก `+ FBAR_H + 24` ซ้ำเข้าไปอีกชั้นคือการหักพื้นที่ fbar สองรอบ (double-count) ทำให้ loop ปรับความสูง
+ * บี้ k ลงมากกว่าที่ควรจะเป็นจริง — แล้วพอ fbar ขยายเป็น 2 แถว (โจ๊กเกอร์+SCORE/TIME+ไอคอน) จากมติรอบก่อน
+ * ยิ่งบี้แรงขึ้นอีก (เพราะ feltH ที่วัดได้จริงเล็กลงจาก fbar ที่สูงขึ้น แต่ FBAR_H คงที่แก่ 64 ยังถูกบวกซ้ำ
+ * เหมือนเดิม) — ลบการบวกซ้ำนี้ออก เหลือ margin เผื่อเล็กน้อยพอ ให้ loop เทียบกับ feltH ตรงๆ (ค่าที่วัดได้จริง
+ * คือพื้นที่เหลือของบอร์ดแล้ว ไม่ต้องหัก fbar อีกรอบ) */
 function computeFit(feltW: number, feltH: number, duelW: number, playerW: number, boardW: number, boardH: number) {
   if (!feltW || !feltH || !boardW || !boardH) return { k: 1, cwAi: 45, chAi: 60, cwPlayer: 51.75, chPlayer: 69 }
   const ratioW = (feltW - 16) / boardW
@@ -125,14 +164,14 @@ function computeFit(feltW: number, feltH: number, duelW: number, playerW: number
   const cwAi = Math.min(45 * 1.0 * groupK, capCwAi)
   const chAi = (cwAi * 60) / 45
 
-  const capCwPlayer = playerW > 0 ? Math.max(20, (playerW - 20) / 3.4) : 999
+  const PLAYER_GAP = 6
+  const capCwPlayer = playerW > 0 ? Math.max(20, (playerW - 20 - PLAYER_GAP * 4) / 5) : 999
   const cwPlayer = Math.min(45 * 1.15 * groupK, capCwPlayer)
   const chPlayer = (cwPlayer * 60) / 45
 
-  const FBAR_H = 64
   let k = Math.max(0.3, ratioW)
   for (let it = 0; it < 6; it++) {
-    const totalH = boardH * k + FBAR_H + 24 // พื้นที่ felt เอง (board+fbar), ไม่รวม duel/playerBox (วัด feltH แยกแล้ว)
+    const totalH = boardH * k + 16 // feltH คือพื้นที่เหลือของบอร์ดเองแล้ว (Yoga หัก fbar ให้แล้ว) เหลือ margin เผื่อขอบเล็กน้อยพอ
     if (totalH <= feltH || k <= 0.3) break
     k = Math.max(0.3, k * (feltH / totalH))
   }
@@ -221,6 +260,39 @@ export default function TierDStack() {
       )
     }
     setTimeout(() => setShakeTile(null), SHAKE_DURATION_MS)
+  }
+
+  // ไพ่ลอยจากกล่อง Stack ไป slot ที่วาง (มติลุงเยาะ 2026-12-06 — Full System วัดพิกัดจริง) — rootRef ใช้แปลง
+  // พิกัด window ของ tile/slot ให้เป็นพิกัด "สัมพัทธ์กับ root" (เพราะ overlay การ์ดลอยเรนเดอร์เป็นลูกตรงของ
+  // root ไม่ใช่ลูกของ felt/playerBox ที่มี transform/padding ของตัวเอง) tileRefs เก็บตาม index บนกระดาน (i)
+  // ส่วน slotRefs เก็บตาม index ใน playerRow (0-4) — ถ้า ref ไหนวัดไม่ได้ (unmount ไปแล้ว/มือถือรุ่นแปลก)
+  // ข้าม VFX เงียบๆ ไม่บล็อกเกม (เกมเดินต่อปกติจาก handleAfter อยู่แล้วไม่ว่า VFX จะเล่นได้หรือไม่)
+  const rootRef = useRef<any>(null)
+  const tileRefs = useRef<Map<number, any>>(new Map())
+  const slotRefs = useRef<Array<any | null>>([null, null, null, null, null])
+  const [cardFlight, setCardFlight] = useState<CardFlightState | null>(null)
+  const flightProgress = useSharedValue(0)
+  const CARD_FLIGHT_MS = 300
+  const triggerCardFlight = (tileIndex: number, destSlot: number, card: StackCard) => {
+    const tileNode = tileRefs.current.get(tileIndex)
+    const slotNode = slotRefs.current[destSlot]
+    const rootNode = rootRef.current
+    if (!tileNode || !slotNode || !rootNode || reduceMotionRef.current) return
+    rootNode.measureInWindow((rootX: number, rootY: number) => {
+      tileNode.measureInWindow((fx: number, fy: number, fw: number, fh: number) => {
+        slotNode.measureInWindow((tx: number, ty: number, tw: number, th: number) => {
+          flightProgress.value = 0
+          setCardFlight({
+            card, destSlot,
+            from: { x: fx - rootX, y: fy - rootY, w: fw, h: fh },
+            to: { x: tx - rootX, y: ty - rootY, w: tw, h: th },
+          })
+          flightProgress.value = withTiming(1, { duration: CARD_FLIGHT_MS, easing: Easing.out(Easing.quad) }, finished => {
+            if (finished) runOnJS(setCardFlight)(null)
+          })
+        })
+      })
+    })
   }
 
   useEffect(() => {
@@ -330,6 +402,10 @@ export default function TierDStack() {
 
   const handleTapCard = (i: number) => {
     if (phase !== 'playing' || inputLocked) return
+    // ต้องอ่าน card/destSlot ไว้ก่อนเรียก tapCard (mutate session.pile/session.on ตรงๆ) — tile index i
+    // ที่แตะคือ slot ที่ card ไปแทนที่ (session.pile.length ก่อน push คือ index ที่จะไปลงจริง)
+    const card = session.board[i]
+    const destSlot = session.pile.length
     const result = tapCard(session, i)
     switch (result.kind) {
       case 'ignored': triggerShake(i); return
@@ -338,7 +414,8 @@ export default function TierDStack() {
       case 'locked': triggerShake(i); showToast('Deck B unlocks at Set 3'); return
       case 'duplicate': triggerShake(i); showToast('Duplicate card'); return
       case 'joker_banked': showToast('Joker saved to the slot'); handleAfter(result.after); return
-      case 'played': handleAfter(result.after); return
+      // ต้องวัดพิกัด tile ก่อน handleAfter's setSession (ซึ่งจะ re-render แล้วเอา tile นี้ออกเพราะ on[i]=0)
+      case 'played': triggerCardFlight(i, destSlot, card); handleAfter(result.after); return
     }
   }
 
@@ -412,7 +489,7 @@ export default function TierDStack() {
   }
 
   return (
-    <View style={[styles.root, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }]}>
+    <View ref={rootRef} style={[styles.root, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }]}>
       <View style={styles.top}>
         <Pressable accessibilityRole="button" accessibilityLabel={isSideMode ? 'Back to level map' : 'Back to mode select'} onPress={handleExit} style={styles.backBtn}>
           <Text style={styles.backBtnText}>‹</Text>
@@ -454,24 +531,27 @@ export default function TierDStack() {
         <View style={styles.playerRow}>
           {Array.from({ length: 5 }).map((_, k) => {
             const played = session.pile[k]
-            if (played) {
+            // ไพ่ที่ "มาถึง" slot นี้ด้วย CardFlightVFX อยู่ตอนนี้ยังไม่โชว์ตัวจริง (ซ้อนกับไพ่ลอยพอดี —
+            // ซ่อนไว้จนกว่า flight จบแล้ว cardFlight เคลียร์เป็น null ดู triggerCardFlight ด้านบน)
+            const arriving = cardFlight?.destSlot === k
+            if (played && !arriving) {
               return (
-                <Animated.View key={k} style={[{ marginLeft: k === 0 ? 0 : -fit.cwPlayer * 0.4 }, winVfx?.phase === 'burst' && burstStyle]}>
+                <Animated.View key={k} ref={(ref: any) => { slotRefs.current[k] = ref }} style={winVfx?.phase === 'burst' && burstStyle}>
                   {cardFace(played.c, fit.cwPlayer, fit.chPlayer, false)}
                 </Animated.View>
               )
             }
-            return <View key={k} style={[styles.emptySlot, { width: fit.cwPlayer, height: fit.chPlayer, marginLeft: k === 0 ? 0 : -fit.cwPlayer * 0.4 }, k < 3 && styles.emptySlotNeed]} />
+            return <View key={k} ref={(ref: any) => { slotRefs.current[k] = ref }} style={[styles.emptySlot, { width: fit.cwPlayer, height: fit.chPlayer }, k < 3 && styles.emptySlotNeed]} />
           })}
         </View>
       </View>
 
       <View style={styles.duel} onLayout={onDuelLayout}>
+        {/* label + hand ranking อยู่แถวเดียวกัน (มติลุงเยาะ 2026-12-05 รอบที่ห้า) — เดิมซ้อน 2 บรรทัด
+            กินความสูงเกินจำเป็น ลดเหลือ 1 บรรทัดให้ duelRow ด้านล่างขยับขึ้น เพิ่มพื้นที่กล่อง Stack ได้อีก */}
         <View style={styles.duelHdr}>
-          <View>
-            <Text style={styles.lab2}>AI · PILE {session.p + 1}</Text>
-            <Text style={[styles.rk, { color: RED }]}>{rankName(a.score)}</Text>
-          </View>
+          <Text style={styles.lab2}>AI · PILE {session.p + 1}</Text>
+          <Text style={[styles.rk, { color: RED }]}>{rankName(a.score)}</Text>
         </View>
         {/* AI/กองกลาง อยู่แถวเดียวกัน ตรงกลาง ขยายใหญ่ขึ้น (มติลุงเยาะ 2026-12-05 รอบที่สอง — slot
             ผู้เล่นย้ายขึ้นไปแทนตำแหน่ง TIME เดิมแล้ว ดู playerBox ด้านบน ไม่อยู่แถวนี้ร่วมด้วยอีกต่อไป) */}
@@ -509,6 +589,7 @@ export default function TierDStack() {
               return (
                 <Pressable
                   key={i}
+                  ref={ref => { if (ref) tileRefs.current.set(i, ref); else tileRefs.current.delete(i) }}
                   accessibilityRole="button"
                   accessibilityLabel={faceDown ? 'Face-down card, tap to peek' : locked ? 'Deck B card, unlocks at Set 3' : free ? 'Free card' : isCovTop(session, i) ? 'Covered card' : 'Blocked card'}
                   onPress={() => handleTapCard(i)}
@@ -574,6 +655,8 @@ export default function TierDStack() {
       )}
 
       {boardBurstActive && <ComboCardBurst eventKey={`stack-level-${session.level}-clear`} kind="YOU_WIN" />}
+
+      {cardFlight && <CardFlightVFX flight={cardFlight} progress={flightProgress} />}
 
       {phase === 'cleared' && clearedResult?.kind === 'daily' && (
         <View style={styles.overlay}>
@@ -655,12 +738,13 @@ const styles = StyleSheet.create({
   // รวมแถวกับไอคอนด้านล่างกล่อง Stack แล้ว (ดู miniStats/fbarBottomRow)
   playerBox: { marginHorizontal: 10, marginBottom: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12, backgroundColor: PANEL, borderWidth: 1, borderColor: BORDER, gap: 6 },
   playerHdr: { flexDirection: 'row', justifyContent: 'space-between' },
-  playerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 10 },
+  // ห่างกันเป็น gap จริง ไม่ซ้อนทับกันแบบ AI/กองกลาง (มติลุงเยาะ 2026-12-05 รอบที่สี่)
+  playerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 10, gap: 6 },
   statLab: { color: TEXT_DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
   statBig: { color: TEXT, fontSize: 16, fontWeight: '800' },
   // ลุงเยาะขอกล่อง slot ด้านบนเป็นแถบสีดำยาวเกือบเต็มความกว้างจอ (เทียบรูปอ้างอิง) — margin แคบลง + พื้นหลังเข้มขึ้นจาก PANEL (เขียว) เป็นดำเกือบมิด
   duel: { marginHorizontal: 4, padding: 10, borderRadius: 14, backgroundColor: '#0B0B0B', borderWidth: 1, borderColor: '#262626', gap: 6 },
-  duelHdr: { flexDirection: 'row', justifyContent: 'space-between' },
+  duelHdr: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   lab2: { color: TEXT_DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
   rk: { fontSize: 13, fontWeight: '800' },
   rkWait: { color: TEXT_DIM, fontSize: 11, fontWeight: '600' },
@@ -704,6 +788,9 @@ const styles = StyleSheet.create({
   icbText: { color: TEXT, fontSize: 18 },
   icbAd: { position: 'absolute', right: -4, top: -5, fontSize: 8, fontWeight: '800', color: '#0F2418', backgroundColor: GOLD, borderRadius: 5, paddingHorizontal: 3 },
   toast: { position: 'absolute', left: '50%', bottom: 90, transform: [{ translateX: -90 }], backgroundColor: '#0A1A10', borderWidth: 1, borderColor: GOLD, borderRadius: 10, paddingVertical: 8, paddingHorizontal: 14, minWidth: 180, alignItems: 'center' },
+  // top/left ของ CardFlightVFX set สดจาก from.x/from.y ที่วัด measureInWindow มาแล้ว (ดู render ด้านบน) —
+  // ที่เหลือในสไตล์นี้แค่ position/ไม่กินแตะ (zIndex สูงกว่าทุกอย่างในหน้า ยกเว้น overlay จบเกม)
+  cardFlightLayer: { position: 'absolute', zIndex: 150, elevation: 20 },
   toastText: { color: TEXT, fontSize: 13 },
   overlay: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, backgroundColor: 'rgba(6,18,11,0.9)', alignItems: 'center', justifyContent: 'center', padding: 20 },
   overlayCard: { width: '100%', maxWidth: 360, backgroundColor: PANEL, borderWidth: 1, borderColor: FELT_BORDER, borderRadius: 18, padding: 22, alignItems: 'center', gap: 8 },
