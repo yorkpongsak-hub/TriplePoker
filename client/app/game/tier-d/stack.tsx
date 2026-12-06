@@ -7,18 +7,18 @@
 // burst→(board explosion ถ้าจบด่าน)→commitWin()→(purge burst ถ้ามี)→applyPurge() เอง ตรงกับที่ต้นฉบับ
 // ดีเลย์ renderGame()/mutate ไว้หลัง await wait() ทุกตัว (ดู comment ที่ stackRuntime.ts's commitWin)
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import { InteractionManager, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native'
+import { Image, InteractionManager, LayoutChangeEvent, Pressable, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router, useLocalSearchParams } from 'expo-router'
 import Animated, { Easing, runOnJS, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated'
-import Card, { type Suit as UiSuit, type Value as UiValue } from '../../../src/components/game/Card'
+import Card from '../../../src/components/game/Card'
 import {
-  isJoker, isFree, isCovTop, lockedB, isFaceDown, comm, ai, pileCards, rankName, getCachedLevel,
-  tapCard, useJoker, undo, shuffleBoard, hint, usableExists, commitWin, applyPurge, UX, UY, dailyDateKey,
+  isJoker, isFree, isCovTop, lockedB, isFaceDown, comm, ai, rankName, getCachedLevel,
+  tapCard, useJoker, undo, shuffleBoard, hint, usableExists, commitWin, applyPurge, UX, UY,
   type StackGameState, type StackAfterPlaceResult, type StackHintResult, type StackPendingWin,
 } from '../../../src/offline/puzzle'
-import { bestScoreWild } from '../../../src/offline/puzzle/scoring'
 import type { StackCard } from '../../../src/offline/puzzle/cards'
+import { pickNextSkinForLevel, getDeckupCardSource, type DeckupSkin } from '../../../src/offline/puzzle/deckupCardSkins'
 import {
   startStackLevel, startStackLevelReplay, startDailyChallenge, completeStackLevel, completeDailyChallenge,
   failStackLevel, type StackLevelCompleteOutcome, type DailyChallengeCompleteOutcome,
@@ -46,11 +46,6 @@ const FELT_BORDER = '#C9893A'
 const TILE_BASE = '#B8742F'
 const COMM_BORDER = '#5B8DEF' // ไพ่ shared ใช้ขอบน้ำเงิน แยกจากไพ่บอร์ด/AI/ผู้เล่น (มติก่อน compaction)
 
-const SUIT_MAP: Record<number, UiSuit> = { 0: 'spade', 1: 'heart', 2: 'diamond', 3: 'club' }
-const VALUE_MAP: Record<number, UiValue> = {
-  2: '2', 3: '3', 4: '4', 5: '5', 6: '6', 7: '7', 8: '8', 9: '9', 10: '10', 11: 'j', 12: 'q', 13: 'k', 14: 'a',
-}
-
 function JokerFace({ width, height }: { width: number; height: number }) {
   return (
     <View style={[styles.jokerFace, { width, height }]}>
@@ -59,10 +54,19 @@ function JokerFace({ width, height }: { width: number; height: number }) {
   )
 }
 
-function cardFace(card: StackCard, w: number, h: number, faceDown: boolean, borderColor?: string) {
+// หน้าไพ่ใช้ภาพจริงจาก DeckUp แทน vector เดิมแล้ว (มติลุงเยาะ 2026-12-06 รอบห้า) — skin มาจาก cardSkin ของ
+// แต่ละ session (สุ่มครั้งเดียวต่อเลเวล ดู pickNextSkinForLevel) ไพ่หลัง/Joker ยังใช้ของเดิมไม่เปลี่ยน
+// (ดู comment หัวไฟล์ deckupCardSkins.ts ว่าทำไม Joker ไม่มี asset ของ DeckUp ให้ใช้)
+function cardFace(card: StackCard, w: number, h: number, faceDown: boolean, skin: DeckupSkin, borderColor?: string) {
   if (faceDown) return <Card variant="back" width={w} height={h} />
   if (isJoker(card)) return <JokerFace width={w} height={h} />
-  return <Card variant="face" suit={SUIT_MAP[card.suit]} value={VALUE_MAP[card.rank]} width={w} height={h} style={borderColor ? { borderWidth: 2, borderColor } : undefined} />
+  return (
+    <Image
+      source={getDeckupCardSource(skin, card)}
+      resizeMode="stretch"
+      style={[{ width: w, height: h, borderRadius: Math.round(w * 0.14) }, borderColor ? { borderWidth: 2, borderColor } : undefined]}
+    />
+  )
 }
 
 type FlightRect = { x: number; y: number; w: number; h: number }
@@ -74,15 +78,21 @@ type CardFlightState = { card: StackCard; destSlot: number; from: FlightRect; to
 // ตอน trigger ดู triggerCardFlight) แอนิเมชันใช้ translate+scale ไม่ re-layout ทุกเฟรม (ตรงกับ pattern
 // shakeStyle/burstStyle เดิมของไฟล์นี้) การ์ดที่ลอยเป็นหน้าไพ่จริง ไม่ใช่การ์ดคว่ำ เพราะต้นทาง/ปลายทางทั้งคู่
 // เห็นหน้าไพ่จริงอยู่แล้ว ไม่ต้องจำลองจาง/ปรากฏแบบ deal VFX ของ duel.tsx
-function CardFlightVFX({ flight, progress }: { flight: CardFlightState; progress: ReturnType<typeof useSharedValue<number>> }) {
+function CardFlightVFX({ flight, progress, skin }: { flight: CardFlightState; progress: ReturnType<typeof useSharedValue<number>>; skin: DeckupSkin }) {
   const style = useAnimatedStyle(() => {
     const t = progress.value
-    const scale = flight.from.w > 0 ? 1 + (flight.to.w / flight.from.w - 1) * t : 1
+    // scaleX/scaleY แยกแกน (ไม่ใช้ scale เดียวแบบเดิม) — มติลุงเยาะ 2026-12-06 (รอบห้า): ไพ่ต้องลดขนาด
+    // ไปตลอดทางจนพอดีกล่อง slot ปลายทางเป๊ะทั้งกว้าง/สูง ถ้าใช้ scale เดียว (คำนวณจากอัตราส่วนความกว้าง
+    // อย่างเดียว) ความสูงปลายทางจะไม่ตรง to.h พอดี เมื่อสัดส่วนกว้าง:สูงของ from (ไพ่บนกระดาน ใช้ kY ยืด
+    // แนวตั้งได้) กับ to (slot ผู้เล่น ไม่ยืด) ไม่เท่ากัน
+    const scaleX = flight.from.w > 0 ? 1 + (flight.to.w / flight.from.w - 1) * t : 1
+    const scaleY = flight.from.h > 0 ? 1 + (flight.to.h / flight.from.h - 1) * t : 1
     return {
       transform: [
         { translateX: (flight.to.x - flight.from.x) * t },
         { translateY: (flight.to.y - flight.from.y) * t },
-        { scale },
+        { scaleX },
+        { scaleY },
       ],
     }
   }, [flight])
@@ -91,7 +101,7 @@ function CardFlightVFX({ flight, progress }: { flight: CardFlightState; progress
       pointerEvents="none"
       style={[styles.cardFlightLayer, { left: flight.from.x, top: flight.from.y, width: flight.from.w, height: flight.from.h }, style]}
     >
-      {cardFace(flight.card, flight.from.w, flight.from.h, false)}
+      {cardFace(flight.card, flight.from.w, flight.from.h, false, skin)}
     </Animated.View>
   )
 }
@@ -132,16 +142,27 @@ function fmtTime(ms: number): string {
  * แย่งพื้นที่กันอยู่แถวเดียว พอแยกแถวแล้วแต่ละกลุ่มมีพื้นที่เป็นของตัวเองเต็มๆ จึงขยายสัดส่วนฐาน (45×60) ได้
  * มากขึ้นทั้งคู่ตามที่ขอ: AI/กองกลาง 0.75×→1.0× ส่วน slot ผู้เล่น (ไพ่ที่อ่านบ่อยสุด) ใหญ่กว่าอีกชั้นเป็น 1.15×
  *
- * capCwAi: AI(3 ใบ)+กองกลาง(2 ใบ) แถวเดียวกัน (ดู duelRow) overlap -0.4*cw ต่อใบถัดไปในกลุ่มเดียวกัน (เหลือ
- * เห็น 0.6*cw/ใบ): AI 3 ใบ=cw*(1+0.6*2)=2.2cw · กองกลาง 2 ใบ=cw*(1+0.6)=1.6cw รวม 3.8cw + gap 1 ช่อง
- * (styles.duelGroupGap.marginLeft=10) + padding กล่อง duel (styles.duel.padding=10, ซ้าย+ขวา=20)
+ * capCwAi: AI(3 ใบ)+กองกลาง(2 ใบ)+slot โจ๊กเกอร์(2 ช่อง) แถวเดียวกัน (ดู duelRow) overlap -0.4*cw ต่อใบ
+ * ถัดไปในกลุ่มไพ่เดียวกัน (เหลือเห็น 0.6*cw/ใบ): AI 3 ใบ=cw*(1+0.6*2)=2.2cw · กองกลาง 2 ใบ=cw*(1+0.6)=1.6cw
+ * รวม 3.8cw + gap 1 ช่อง (styles.duelGroupGap.marginLeft=10) + padding กล่อง duel (styles.duel.padding=10,
+ * ซ้าย+ขวา=20) — **มติลุงเยาะ 2026-12-06: ย้าย slot โจ๊กเกอร์มาแถวเดียวกันนี้ด้วย** (เดิมอยู่คนละแถวใน fbar
+ * ไม่กินพื้นที่ cwAi เลย) ขนาดคงที่ไม่ผูกกับ groupK (styles.jslot กว้าง 40 ตายตัว) จึงต้องหักออกจาก capCwAi
+ * ตรงๆ แทนเอาไปรวมในสูตรสเกล: JOKER_GROUP_W = 2*40 + gap ภายใน(styles.jslots.gap=6) + duelGroupGap
+ * ก่อนหน้า(10) = 96px คงที่
  *
  * capCwPlayer: slot ผู้เล่น 5 ใบ ห่างกันเป็น gap จริงไม่ซ้อนทับกัน (มติลุงเยาะ 2026-12-05 รอบที่สี่ — เดิม
  * overlap แบบเดียวกับ AI/กองกลาง แต่ลุงเยาะขอให้ slot ผู้เล่นเห็นแยกชัดแต่ละใบ): 5*cw + 4 ช่องว่าง
- * (styles.playerRow.gap=6) + padding กล่อง playerBox (styles.playerBox.paddingHorizontal=10, ซ้าย+ขวา=20)
+ * (styles.playerRow.gap=6) + padding กล่อง playerBox (styles.playerBox.paddingHorizontal=6 มติรอบสาม
+ * 2026-12-06 ชิดขึ้นจาก 8 เดิม, ซ้าย+ขวา=12) —
+ * วัด playerW จาก wrapper เต็มความกว้างจอ ไม่ใช่ playerBox เอง (ดู comment ที่ render ด้านล่าง เพราะ
+ * playerBox หุบตามเนื้อหาแล้วตั้งแต่มติ 2026-12-06 รอบสอง)
  *
- * groupK (อัตราส่วนความกว้างเพดาน 1.25) ใช้ร่วมกันทั้ง AI/กองกลาง/ผู้เล่น (คนละ cap แต่สูตรสเกลเดียวกัน
- * เหมือนเดิมก่อนแก้รอบนี้) ส่วน boardK **มติลุงเยาะ 2026-12-05 (รอบที่สาม): ลบเพดาน 1.6 ออกทั้งหมด** —
+ * groupK (อัตราส่วนความกว้างเพดาน 1.25) ใช้กับ AI/กองกลางเท่านั้น — **มติลุงเยาะ 2026-12-06: ไพ่ slot ผู้เล่น
+ * ต้องไม่ใหญ่กว่าไพ่บนกระดาน Stack เลย** (เดิม cwPlayer คูณ 1.15 อิสระจาก k ของบอร์ด ทำให้บอร์ดที่กว้าง/สูง
+ * มาก — k ถูกบีบเล็ก — ไพ่บนกระดานเล็กกว่าไพ่ slot ของผู้เล่นเอง ดูไม่เข้าชุด) เลิกผูก cwPlayer กับ groupK/
+ * 1.15× แล้ว ผูกกับ k ของบอร์ดตรงๆ แทน (`45 * k`, เพดานบนยังเป็น capCwPlayer เดิม) รับประกัน
+ * cwPlayer ≤ 45*k เสมอ (ไพ่บนกระดานอย่างน้อยเท่ากับไพ่ slot ทุกกรณี) ส่วน boardK **มติลุงเยาะ 2026-12-05
+ * (รอบที่สาม): ลบเพดาน 1.6 ออกทั้งหมด** —
  * ลุงเยาะเทสจริงแล้วพบว่าหลาย layout (โดยเฉพาะ 100 เลเวลแรกที่ฐานไพ่ไม่กว้างมาก) ชน cap 1.6 ก่อนที่จะเต็ม
  * ความกว้างจอจริง ทำให้ไพ่ดูเล็กทั้งที่ยังมีที่ว่างด้านข้างเหลือ — ตอนนี้ k = ratioW ตรงๆ (เต็มความกว้างกล่อง
  * Stack เสมอ ไม่ว่า layout จะกว้างแค่ไหน) เหลือแค่ floor 0.3 กันบอร์ดเล็กเกินไปตอนพื้นที่แคบจริงๆ
@@ -155,19 +176,15 @@ function fmtTime(ms: number): string {
  * เหมือนเดิม) — ลบการบวกซ้ำนี้ออก เหลือ margin เผื่อเล็กน้อยพอ ให้ loop เทียบกับ feltH ตรงๆ (ค่าที่วัดได้จริง
  * คือพื้นที่เหลือของบอร์ดแล้ว ไม่ต้องหัก fbar อีกรอบ) */
 function computeFit(feltW: number, feltH: number, duelW: number, playerW: number, boardW: number, boardH: number) {
-  if (!feltW || !feltH || !boardW || !boardH) return { k: 1, cwAi: 45, chAi: 60, cwPlayer: 51.75, chPlayer: 69 }
+  if (!feltW || !feltH || !boardW || !boardH) return { k: 1, kY: 1, cwAi: 45, chAi: 60, cwPlayer: 45, chPlayer: 60 }
   const ratioW = (feltW - 16) / boardW
   const groupK = Math.max(0.3, Math.min(1.25, ratioW))
   const GROUP_GAP = 10
+  const JOKER_GROUP_W = 96
 
-  const capCwAi = duelW > 0 ? Math.max(20, (duelW - 20 - GROUP_GAP) / 3.8) : 999
+  const capCwAi = duelW > 0 ? Math.max(20, (duelW - 20 - GROUP_GAP - JOKER_GROUP_W) / 3.8) : 999
   const cwAi = Math.min(45 * 1.0 * groupK, capCwAi)
   const chAi = (cwAi * 60) / 45
-
-  const PLAYER_GAP = 6
-  const capCwPlayer = playerW > 0 ? Math.max(20, (playerW - 20 - PLAYER_GAP * 4) / 5) : 999
-  const cwPlayer = Math.min(45 * 1.15 * groupK, capCwPlayer)
-  const chPlayer = (cwPlayer * 60) / 45
 
   let k = Math.max(0.3, ratioW)
   for (let it = 0; it < 6; it++) {
@@ -175,7 +192,28 @@ function computeFit(feltW: number, feltH: number, duelW: number, playerW: number
     if (totalH <= feltH || k <= 0.3) break
     k = Math.max(0.3, k * (feltH / totalH))
   }
-  return { k, cwAi, chAi, cwPlayer, chPlayer }
+
+  // kY: สเกลแนวตั้งแยกจาก k (แนวนอน) — มติลุงเยาะ 2026-12-06 (รอบสี่ ตอบคำถาม h1 "Row เต็มพื้นที่ทุกเลเวล"):
+  // เลือก Full System "ยอมให้ยืดไพ่แนวตั้งเล็กน้อย" — เมื่อ layout กว้าง/แคบกว่าอัตราส่วนกล่อง Stack จริง (เช่น
+  // 5x6 บนจอแคบ) การยึด k เดียวทั้ง 2 แกนจะเหลือที่ว่างแนวตั้งเสมอ (เต็มความกว้างแต่ไม่เต็มความสูง) เพราะ
+  // คอลัมน์/แถวถูกล็อคจาก organicLayout.ts แก้ตัวเลขไม่ได้ (locked 2026-12-06) — kY ยืดเฉพาะแกน Y (ตำแหน่ง+
+  // ความสูงไพ่บนกระดาน) ให้เต็มพื้นที่ว่างแนวตั้งที่เหลือจริง แต่จำกัดเพดานไว้ที่ k*1.1 (ยืดได้ไม่เกิน 10% —
+  // ลดจาก 20% เดิมตามมติลุงเยาะ 2026-12-06 รอบห้า: เกิน 10% ไพ่ดูเพี้ยนเกินไป) — ถ้า layout เตี้ยกว่ากล่อง
+  // อยู่แล้ว (totalH ชนขอบ feltH พอดีจาก loop ด้านบน) idealKY ≈ k เอง ไม่มีที่ว่างให้ยืดเพิ่ม (kY กลับไปเท่า
+  // k โดยอัตโนมัติ) — ไพ่บนกระดาน (cardFace ใน board) เท่านั้นที่ใช้ kY — AI/กองกลาง/slot ผู้เล่นยังคงสัดส่วน
+  // 45:60 ปกติไม่ยืด
+  const STRETCH_CAP = 1.1
+  const idealKY = (feltH - 16) / boardH
+  const kY = Math.min(idealKY, k * STRETCH_CAP)
+
+  // cwPlayer ผูกกับ k ของบอร์ดตรงๆ (ไม่ใช่ groupK×1.15 แบบเดิม) ดู comment หัวฟังก์ชัน — เพดานบนยังจำกัดด้วย
+  // capCwPlayer เดิม (พอดีความกว้าง playerBox จริง) กัน slot ล้นกรอบตอนบอร์ดกว้างน้อยคอลัมน์ ไพ่ชิ้นใหญ่
+  const PLAYER_GAP = 6
+  const capCwPlayer = playerW > 0 ? Math.max(20, (playerW - 12 - PLAYER_GAP * 4) / 5) : 999
+  const cwPlayer = Math.min(45 * k, capCwPlayer)
+  const chPlayer = (cwPlayer * 60) / 45
+
+  return { k, kY, cwAi, chAi, cwPlayer, chPlayer }
 }
 
 export default function TierDStack() {
@@ -201,6 +239,9 @@ export default function TierDStack() {
   const [session, setSession] = useState<StackGameState>(() => (
     isDailyMode ? startDailyChallenge() : isReplayMode ? startStackLevelReplay(Number(replayLevel)) : startStackLevel()
   ))
+  // สุ่ม skin หน้าไพ่ DeckUp ครั้งเดียวตอนเริ่มเลเวลนี้ (ทั้งกระดานใช้ร่วมกัน) ไม่ซ้ำกับเลเวลก่อนหน้า —
+  // มติลุงเยาะ 2026-12-06 (รอบห้า) — รีรันตอน handleRetrySameMode ด้วย (ดู comment ตรงนั้น)
+  const [cardSkin, setCardSkin] = useState<DeckupSkin>(() => pickNextSkinForLevel())
   const [phase, setPhase] = useState<'playing' | 'cleared' | 'failed'>('playing')
   const [failReason, setFailReason] = useState('')
   // union เดียว (ไม่ใช่ 2 state slot แยก) เพราะ isDailyMode เป็นค่าคงที่ตลอดชีวิต session นี้ —
@@ -272,12 +313,24 @@ export default function TierDStack() {
   const slotRefs = useRef<Array<any | null>>([null, null, null, null, null])
   const [cardFlight, setCardFlight] = useState<CardFlightState | null>(null)
   const flightProgress = useSharedValue(0)
-  const CARD_FLIGHT_MS = 300
-  const triggerCardFlight = (tileIndex: number, destSlot: number, card: StackCard) => {
+  // มติลุงเยาะ 2026-12-06: ลอยเสร็จไม่เกิน 0.5 วินาทีต่อใบ (เดิม 450ms อยู่แล้ว ภายในเกณฑ์นี้พอดี ไม่ต้องแก้)
+  const CARD_FLIGHT_MS = 450
+  // บั๊กที่เจอ 2026-12-06 (ลุงเยาะเทสจริงแล้วไม่เห็น VFX เลยสักครั้ง): measureInWindow เป็น async (ไป-กลับ
+  // native bridge ใช้เวลาจริง) แต่ก่อนแก้ ผู้เรียก (handleTapCard) เรียก handleAfter()→setSession() ทันที
+  // หลัง triggerCardFlight() แบบ synchronous โดยไม่รอ — setSession ทำให้ re-render ทันที (on[i]=0 ที่
+  // tapCard mutate ไว้ก่อนแล้ว) ถอด Pressable ของ tile ออกจาก native tree ก่อนที่ measureInWindow ของ
+  // tileNode จะได้ตอบกลับมาเสมอ (รอ native round-trip ช้ากว่า React commit มาก) ทำให้ callback ไม่ถูกเรียก
+  // เลย setCardFlight ไม่เคยถูกเซ็ต VFX จึงไม่มีทางโผล่ขึ้นมาได้จริง — แก้โดยรับ onCommit (คือ handleAfter)
+  // มาเรียกเอง "หลัง" วัดพิกัดเสร็จแล้วเท่านั้น (ยังอยู่ในกระดาน/render เดิมตอนวัด ไม่ถูกถอดก่อน) และเรียก
+  // setCardFlight+onCommit() พร้อมกันในจังหวะเดียว (React batch เป็น re-render เดียว) ให้ arriving=true
+  // ซ่อนไพ่จริงที่ slot ปลายทางพร้อมกับที่ session.pile[k] เพิ่งมีไพ่จริง ไม่มีช่วงกระพริบเห็นไพ่จริงก่อน VFX
+  const triggerCardFlight = (tileIndex: number, destSlot: number, card: StackCard, onCommit: () => void) => {
     const tileNode = tileRefs.current.get(tileIndex)
     const slotNode = slotRefs.current[destSlot]
     const rootNode = rootRef.current
-    if (!tileNode || !slotNode || !rootNode || reduceMotionRef.current) return
+    if (!tileNode || !slotNode || !rootNode || reduceMotionRef.current) {
+      onCommit(); return
+    }
     rootNode.measureInWindow((rootX: number, rootY: number) => {
       tileNode.measureInWindow((fx: number, fy: number, fw: number, fh: number) => {
         slotNode.measureInWindow((tx: number, ty: number, tw: number, th: number) => {
@@ -287,6 +340,7 @@ export default function TierDStack() {
             from: { x: fx - rootX, y: fy - rootY, w: fw, h: fh },
             to: { x: tx - rootX, y: ty - rootY, w: tw, h: th },
           })
+          onCommit()
           flightProgress.value = withTiming(1, { duration: CARD_FLIGHT_MS, easing: Easing.out(Easing.quad) }, finished => {
             if (finished) runOnJS(setCardFlight)(null)
           })
@@ -309,8 +363,6 @@ export default function TierDStack() {
     })
     return () => handle.cancel()
   }, [phase, session.level, playerSalt, isDailyMode])
-
-  const todayKey = useMemo(() => dailyDateKey(), [])
 
   const showToast = (msg: string) => {
     setToastMsg(msg)
@@ -415,7 +467,7 @@ export default function TierDStack() {
       case 'duplicate': triggerShake(i); showToast('Duplicate card'); return
       case 'joker_banked': showToast('Joker saved to the slot'); handleAfter(result.after); return
       // ต้องวัดพิกัด tile ก่อน handleAfter's setSession (ซึ่งจะ re-render แล้วเอา tile นี้ออกเพราะ on[i]=0)
-      case 'played': triggerCardFlight(i, destSlot, card); handleAfter(result.after); return
+      case 'played': triggerCardFlight(i, destSlot, card, () => handleAfter(result.after)); return
     }
   }
 
@@ -460,15 +512,11 @@ export default function TierDStack() {
     setHintTile(null); setHintSlot(false)
     // Chunk 7/8: replay/daily ต้องเล่นด่านเดิมซ้ำ ไม่ใช่ไปอ่าน frontier ใหม่จาก store
     setSession(isDailyMode ? startDailyChallenge() : isReplayMode ? startStackLevelReplay(session.level) : startStackLevel())
+    setCardSkin(pickNextSkinForLevel()) // รีทรายถือเป็นเลเวล/รอบใหม่เหมือนกัน — สุ่ม skin ใหม่ด้วย
   }
 
   const a = ai(session)
   const cm = comm(session)
-  const pc = pileCards(session)
-  const myScore = pc.length >= 3 ? rankName(bestScoreWild([...pc, ...cm])) : null
-  const bestScoreForLevel = usePlayerStore(s => (
-    isDailyMode ? s.profile?.stackSolo.dailyBest[todayKey]?.score ?? 0 : s.profile?.stackSolo.levels[session.level]?.bestScore ?? 0
-  ))
   const fit = useMemo(
     () => computeFit(feltSize.w, feltSize.h, duelWidth, playerWidth, session.bwPx, session.bhPx),
     [feltSize, duelWidth, playerWidth, session.bwPx, session.bhPx]
@@ -478,89 +526,64 @@ export default function TierDStack() {
   const onDuelLayout = (e: LayoutChangeEvent) => setDuelWidth(e.nativeEvent.layout.width)
   const onPlayerLayout = (e: LayoutChangeEvent) => setPlayerWidth(e.nativeEvent.layout.width)
 
-  const setGroups: boolean[][] = []
-  for (let s = 0; s < session.sets; s++) {
-    const row: boolean[] = []
-    for (let p = 0; p < 3; p++) {
-      const k = s * 3 + p
-      row.push(k < session.s * 3 + session.p ? true : false)
-    }
-    setGroups.push(row)
-  }
-
   return (
     <View ref={rootRef} style={[styles.root, { paddingTop: insets.top + 8, paddingBottom: insets.bottom + 8 }]}>
+      {/* มติลุงเยาะ 2026-12-06: ตัดชื่อเกม/เลเวลด้านบนออกทั้งหมด (ย้อนกลับไม่มี ttlBox เลย) คืนความสูง
+          ให้กล่อง Stack — เหลือแค่ปุ่ม back ให้ออกจากเกมได้ */}
       <View style={styles.top}>
         <Pressable accessibilityRole="button" accessibilityLabel={isSideMode ? 'Back to level map' : 'Back to mode select'} onPress={handleExit} style={styles.backBtn}>
           <Text style={styles.backBtnText}>‹</Text>
         </Pressable>
-        <View style={styles.ttlBox}>
-          <Text style={styles.ttlB}>TRIPLEPOKER: STACK</Text>
-          <Text style={styles.ttlSub}>
-            {isDailyMode ? 'Daily Challenge' : `Level ${session.level}${isReplayMode ? ' (Replay)' : ''}`} · Set {session.s + 1} of {session.sets}
-          </Text>
-          <View style={styles.dotsRow}>
-            {setGroups.map((row, s) => (
-              <View key={s} style={styles.dotGrp}>
-                {row.map((won, p) => {
-                  const cur = s === session.s && p === session.p
-                  return <View key={p} style={[styles.dot, won && styles.dotWon, cur && styles.dotCur]} />
-                })}
-              </View>
-            ))}
-          </View>
-        </View>
-        <View style={{ width: 36 }} />
       </View>
 
-      {/* มติลุงเยาะ 2026-12-05 รอบที่สอง: ย้าย slot วางไพ่ผู้เล่นมาแทนตำแหน่งกล่อง stats (เดิมโชว์
-          SCORE/TIME/BEST) ตรงนี้ — SCORE/TIME ย้ายลงไปรวมแถวกับไอคอนด้านล่างกล่อง Stack แล้ว (ดู fbar) */}
-      <View style={styles.playerBox} onLayout={onPlayerLayout}>
-        <View style={styles.playerHdr}>
-          <View>
-            <Text style={styles.lab2}>YOU · {pc.length}/3–5</Text>
-            {myScore
-              ? <Text style={[styles.rk, { color: GREEN_HI }]}>{myScore}</Text>
-              : <Text style={styles.rkWait}>Add {3 - pc.length} more</Text>}
+      {/* มติลุงเยาะ 2026-12-06: ตัดข้อความออกทั้งหมด (YOU/คะแนนมือ/BEST) เหลือกล่องเปล่า 5 ช่องล้วนๆ —
+          3 ช่องแรก (บังคับต้องมี) เส้นทึบ, 2 ช่องสุดท้าย (ใบเสริม) เส้นประ ดู emptySlotSolid/emptySlotDashed —
+          **มติลุงเยาะ 2026-12-06 (รอบสอง): แยก onLayout ออกมาเป็น wrapper เต็มความกว้างจอต่างหาก** เพราะ
+          playerBox เองตอนนี้ alignSelf:'center' หุบตามเนื้อหาแล้ว (กันพื้นหลัง PANEL ใหญ่กว่าแถว slot จริง) —
+          ถ้าวัด onLayout ที่ playerBox ตรงๆ จะวัดได้ความกว้างของเนื้อหาเอง (วนกลับมาจำกัด capCwPlayer ด้วย
+          ขนาดของตัวเอง ไม่สะท้อนพื้นที่ว่างจริงบนจอ) ต้องวัดจาก wrapper เต็มจอแทนเพื่อให้ capCwPlayer ยังกัน
+          5 ใบ+gap ล้นขอบจอได้จริงเหมือนเดิม */}
+      <View style={{ marginHorizontal: 10 }} onLayout={onPlayerLayout}>
+        <View style={styles.playerBox}>
+          <View style={styles.playerRow}>
+            {Array.from({ length: 5 }).map((_, k) => {
+              const played = session.pile[k]
+              // ไพ่ที่ "มาถึง" slot นี้ด้วย CardFlightVFX อยู่ตอนนี้ยังไม่โชว์ตัวจริง (ซ้อนกับไพ่ลอยพอดี —
+              // ซ่อนไว้จนกว่า flight จบแล้ว cardFlight เคลียร์เป็น null ดู triggerCardFlight ด้านบน)
+              const arriving = cardFlight?.destSlot === k
+              if (played && !arriving) {
+                return (
+                  <Animated.View key={k} ref={(ref: any) => { slotRefs.current[k] = ref }} style={winVfx?.phase === 'burst' && burstStyle}>
+                    {cardFace(played.c, fit.cwPlayer, fit.chPlayer, false, cardSkin)}
+                  </Animated.View>
+                )
+              }
+              // borderRadius คำนวณจากสูตรเดียวกับ Card.tsx (width*0.14) ให้กรอบพอดีกับมุมไพ่จริงเป๊ะ
+              // ทั้งความกว้าง/สูง (มติลุงเยาะ 2026-12-06) ไม่ใช่เลขตายตัวแบบเดิมที่เพี้ยนไปตามขนาดไพ่จริง
+              return <View key={k} ref={(ref: any) => { slotRefs.current[k] = ref }} style={[styles.emptySlot, { width: fit.cwPlayer, height: fit.chPlayer, borderRadius: Math.round(fit.cwPlayer * 0.14) }, k < 3 ? styles.emptySlotSolid : styles.emptySlotDashed]} />
+            })}
           </View>
-          <View style={{ alignItems: 'flex-end' }}>
-            <Text style={styles.statLab}>BEST</Text>
-            <Text style={styles.statBig}>{bestScoreForLevel}</Text>
-          </View>
-        </View>
-        <View style={styles.playerRow}>
-          {Array.from({ length: 5 }).map((_, k) => {
-            const played = session.pile[k]
-            // ไพ่ที่ "มาถึง" slot นี้ด้วย CardFlightVFX อยู่ตอนนี้ยังไม่โชว์ตัวจริง (ซ้อนกับไพ่ลอยพอดี —
-            // ซ่อนไว้จนกว่า flight จบแล้ว cardFlight เคลียร์เป็น null ดู triggerCardFlight ด้านบน)
-            const arriving = cardFlight?.destSlot === k
-            if (played && !arriving) {
-              return (
-                <Animated.View key={k} ref={(ref: any) => { slotRefs.current[k] = ref }} style={winVfx?.phase === 'burst' && burstStyle}>
-                  {cardFace(played.c, fit.cwPlayer, fit.chPlayer, false)}
-                </Animated.View>
-              )
-            }
-            return <View key={k} ref={(ref: any) => { slotRefs.current[k] = ref }} style={[styles.emptySlot, { width: fit.cwPlayer, height: fit.chPlayer }, k < 3 && styles.emptySlotNeed]} />
-          })}
         </View>
       </View>
 
+      {/* มติลุงเยาะ 2026-12-06: ตัดข้อความ "AI · PILE X"/hand ranking ออกทั้งหมด เหลือแค่ไพ่ AI+กองกลาง —
+          ย้าย slot โจ๊กเกอร์มาไว้ต่อจากไพ่กองกลางในแถวเดียวกันนี้แทน (เดิมอยู่แถวบนของไอคอนใน fbar) */}
       <View style={styles.duel} onLayout={onDuelLayout}>
-        {/* label + hand ranking อยู่แถวเดียวกัน (มติลุงเยาะ 2026-12-05 รอบที่ห้า) — เดิมซ้อน 2 บรรทัด
-            กินความสูงเกินจำเป็น ลดเหลือ 1 บรรทัดให้ duelRow ด้านล่างขยับขึ้น เพิ่มพื้นที่กล่อง Stack ได้อีก */}
-        <View style={styles.duelHdr}>
-          <Text style={styles.lab2}>AI · PILE {session.p + 1}</Text>
-          <Text style={[styles.rk, { color: RED }]}>{rankName(a.score)}</Text>
-        </View>
-        {/* AI/กองกลาง อยู่แถวเดียวกัน ตรงกลาง ขยายใหญ่ขึ้น (มติลุงเยาะ 2026-12-05 รอบที่สอง — slot
-            ผู้เล่นย้ายขึ้นไปแทนตำแหน่ง TIME เดิมแล้ว ดู playerBox ด้านบน ไม่อยู่แถวนี้ร่วมด้วยอีกต่อไป) */}
         <View style={styles.duelRow}>
           <View style={styles.duelGroup}>
-            {a.cards.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cwAi * 0.4 }}>{cardFace(c, fit.cwAi, fit.chAi, false)}</View>)}
+            {a.cards.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cwAi * 0.4 }}>{cardFace(c, fit.cwAi, fit.chAi, false, cardSkin)}</View>)}
           </View>
           <View style={[styles.duelGroup, styles.duelGroupGap]}>
-            {cm.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cwAi * 0.4 }}>{cardFace(c, fit.cwAi, fit.chAi, false, COMM_BORDER)}</View>)}
+            {cm.map((c, k) => <View key={k} style={{ marginLeft: k === 0 ? 0 : -fit.cwAi * 0.4 }}>{cardFace(c, fit.cwAi, fit.chAi, false, cardSkin, COMM_BORDER)}</View>)}
+          </View>
+          <View style={[styles.jslots, styles.duelGroupGap]}>
+            {[0, 1].map(k => (
+              k < session.slot
+                ? <Pressable key={k} accessibilityRole="button" accessibilityLabel="Play Joker on this pile" onPress={handleUseJoker} style={[styles.jslot, hintSlot && styles.tileHinted]}>
+                    <JokerFace width={40} height={56} />
+                  </Pressable>
+                : <View key={k} style={[styles.jslot, styles.jslotEmpty]} />
+            ))}
           </View>
         </View>
       </View>
@@ -570,7 +593,7 @@ export default function TierDStack() {
             (เดิมลอยอยู่กลางกล่อง slot ด้านบน ทับแถวไพ่ AI/กองกลาง/ผู้เล่นที่ตอนนี้แน่นขึ้นมากแล้ว) */}
         {winVfx?.phase === 'reveal' && <WinRevealBanner pending={winVfx.pending} aiScore={a.score} />}
         <View style={styles.boardWrap} onLayout={onFeltLayout}>
-          <View style={{ width: session.bwPx * fit.k, height: session.bhPx * fit.k }}>
+          <View style={{ width: session.bwPx * fit.k, height: session.bhPx * fit.kY }}>
             {session.lv.slots.map((sl, i) => {
               if (!session.on[i]) return null
               const card = session.board[i]
@@ -578,14 +601,17 @@ export default function TierDStack() {
               const locked = lockedB(session, i)
               const faceDown = isFaceDown(session, i)
               const covered = !free && !faceDown
-              const w = 45 * fit.k, h = 60 * fit.k
+              // w ใช้ fit.k (แนวนอน), h ใช้ fit.kY (แนวตั้ง) แยกกัน — ยืดไพ่บนกระดานแนวตั้งเล็กน้อยเติมที่ว่าง
+              // ของกล่อง Stack ตอนบอร์ดเตี้ยกว่ากรอบ (ดู comment kY ที่ computeFit) เมื่อไม่มีที่ว่างเหลือ
+              // kY จะเท่ากับ k เอง ไพ่ยังเป็นสัดส่วนปกติไม่ยืด
+              const w = 45 * fit.k, h = 60 * fit.kY
               // มติลุงเยาะ 2026-12-04: ไพ่ชั้นเดียวกัน (z เท่ากัน) ต้องชนขอบพอดีเท่านั้น ไม่ทับกัน — ใช้
               // ตำแหน่งที่บีบช่องว่างแล้ว (slotsCompact ดู comment ที่ compactAxis ใน stackRuntime.ts)
               // แทน sl.x/sl.y ดิบ ปิดช่องว่างที่บาง layout (เช่น Split Plateau) มีโดยตั้งใจในข้อมูลดิบ
               // ไพ่ต่างชั้นยังเยื้องทแยงซ้อนกันได้ตามปกติ (-sl.z*3/-sl.z*5) ไม่เปลี่ยน
               const cp = session.slotsCompact[i]
               const left = (cp.x * UX + 6 - sl.z * 3) * fit.k
-              const top = (cp.y * UY + 10 - sl.z * 5) * fit.k
+              const top = (cp.y * UY + 10 - sl.z * 5) * fit.kY
               return (
                 <Pressable
                   key={i}
@@ -602,7 +628,7 @@ export default function TierDStack() {
                   ]}
                 >
                   <Animated.View style={[{ width: w * 0.86, height: h * 0.86, borderRadius: 6, overflow: 'hidden', opacity: locked && !faceDown ? 0.45 : 1 }, purgeBurstIds.includes(i) && purgeStyle, shakeTile === i && shakeStyle]}>
-                    {cardFace(card, w * 0.86, h * 0.86, faceDown)}
+                    {cardFace(card, w * 0.86, h * 0.86, faceDown, cardSkin)}
                   </Animated.View>
                   {locked && !faceDown && <Text style={[styles.lockGlyph, { right: w * 0.08 }]}>🔒</Text>}
                 </Pressable>
@@ -612,16 +638,6 @@ export default function TierDStack() {
         </View>
 
         <View style={styles.fbar}>
-          {/* โจ๊กเกอร์ย้ายขึ้นมาแถวบนของไอคอน (มติลุงเยาะ 2026-12-05 รอบที่สอง) */}
-          <View style={styles.jslots}>
-            {[0, 1].map(k => (
-              k < session.slot
-                ? <Pressable key={k} accessibilityRole="button" accessibilityLabel="Play Joker on this pile" onPress={handleUseJoker} style={[styles.jslot, hintSlot && styles.tileHinted]}>
-                    <JokerFace width={40} height={56} />
-                  </Pressable>
-                : <View key={k} style={[styles.jslot, styles.jslotEmpty]} />
-            ))}
-          </View>
           {/* SCORE/TIME ย้ายมารวมแถวกับไอคอนด้านล่างกล่อง Stack แล้ว (มติลุงเยาะ 2026-12-05 รอบที่สอง —
               เดิมอยู่ใน stats ด้านบนสุด ตำแหน่งนั้นตอนนี้เป็น slot ผู้เล่นแล้ว ดู playerBox) */}
           <View style={styles.fbarBottomRow}>
@@ -656,7 +672,7 @@ export default function TierDStack() {
 
       {boardBurstActive && <ComboCardBurst eventKey={`stack-level-${session.level}-clear`} kind="YOU_WIN" />}
 
-      {cardFlight && <CardFlightVFX flight={cardFlight} progress={flightProgress} />}
+      {cardFlight && <CardFlightVFX flight={cardFlight} progress={flightProgress} skin={cardSkin} />}
 
       {phase === 'cleared' && clearedResult?.kind === 'daily' && (
         <View style={styles.overlay}>
@@ -725,29 +741,20 @@ const styles = StyleSheet.create({
   top: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 10, paddingBottom: 4, gap: 6 },
   backBtn: { width: 36, height: 36, borderRadius: 10, borderWidth: 1, borderColor: BORDER, backgroundColor: PANEL, alignItems: 'center', justifyContent: 'center' },
   backBtnText: { color: TEXT, fontSize: 20, fontWeight: '800' },
-  ttlBox: { flex: 1, alignItems: 'center' },
-  ttlB: { color: GOLD, fontSize: 15, fontWeight: '800', letterSpacing: 1 },
-  ttlSub: { color: TEXT_DIM, fontSize: 11 },
-  dotsRow: { flexDirection: 'row', gap: 4, marginTop: 3, flexWrap: 'wrap', justifyContent: 'center' },
-  dotGrp: { flexDirection: 'row', gap: 2, padding: 3, borderRadius: 6, backgroundColor: BG },
-  dot: { width: 7, height: 7, borderRadius: 4, backgroundColor: BORDER },
-  dotWon: { backgroundColor: GREEN_HI },
-  dotCur: { backgroundColor: GOLD },
   // playerBox แทนที่ตำแหน่งกล่อง stats (SCORE/TIME/BEST) เดิม — ย้าย slot วางไพ่ผู้เล่นมาไว้ตรงนี้แทน
-  // (มติลุงเยาะ 2026-12-05 รอบที่สอง) คงสไตล์กล่องพาเนลเดิม (PANEL/BORDER) ไว้ ส่วน SCORE/TIME ย้ายลงไป
-  // รวมแถวกับไอคอนด้านล่างกล่อง Stack แล้ว (ดู miniStats/fbarBottomRow)
-  playerBox: { marginHorizontal: 10, marginBottom: 6, paddingHorizontal: 10, paddingVertical: 8, borderRadius: 12, backgroundColor: PANEL, borderWidth: 1, borderColor: BORDER, gap: 6 },
-  playerHdr: { flexDirection: 'row', justifyContent: 'space-between' },
+  // (มติลุงเยาะ 2026-12-05 รอบที่สอง, ตัด header ข้อความออกหมด 2026-12-06) คงสไตล์กล่องพาเนลเดิม
+  // (PANEL/BORDER) ไว้ ส่วน SCORE/TIME ย้ายลงไปรวมแถวกับไอคอนด้านล่างกล่อง Stack แล้ว (ดู miniStats/fbarBottomRow)
+  // มติลุงเยาะ 2026-12-06: เดิม playerBox ยืดเต็มความกว้างจอ (default alignItems:'stretch' ของ root
+  // column) ทำให้พื้นหลัง PANEL กว้างกว่าแถว slot ไพ่จริงมาก (มีพื้นที่สีว่างสองข้างไม่พอดีกับ slot เลย) —
+  // เพิ่ม alignSelf:'center' ให้กล่องหุบเข้ามาเท่าความกว้างจริงของ playerRow (5 ใบ+gap) พอดี
+  // มติลุงเยาะ 2026-12-06 (รอบสาม): แน่นขึ้นอีกชั้น (8/6 → 6/4) ให้กรอบพื้นหลังชิด slot มากขึ้น
+  playerBox: { alignSelf: 'center', marginBottom: 6, paddingHorizontal: 6, paddingVertical: 4, borderRadius: 12, backgroundColor: PANEL, borderWidth: 1, borderColor: BORDER },
   // ห่างกันเป็น gap จริง ไม่ซ้อนทับกันแบบ AI/กองกลาง (มติลุงเยาะ 2026-12-05 รอบที่สี่)
   playerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 10, gap: 6 },
   statLab: { color: TEXT_DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
   statBig: { color: TEXT, fontSize: 16, fontWeight: '800' },
   // ลุงเยาะขอกล่อง slot ด้านบนเป็นแถบสีดำยาวเกือบเต็มความกว้างจอ (เทียบรูปอ้างอิง) — margin แคบลง + พื้นหลังเข้มขึ้นจาก PANEL (เขียว) เป็นดำเกือบมิด
-  duel: { marginHorizontal: 4, padding: 10, borderRadius: 14, backgroundColor: '#0B0B0B', borderWidth: 1, borderColor: '#262626', gap: 6 },
-  duelHdr: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
-  lab2: { color: TEXT_DIM, fontSize: 9, fontWeight: '700', letterSpacing: 1 },
-  rk: { fontSize: 13, fontWeight: '800' },
-  rkWait: { color: TEXT_DIM, fontSize: 11, fontWeight: '600' },
+  duel: { marginHorizontal: 4, padding: 10, borderRadius: 14, backgroundColor: '#0B0B0B', borderWidth: 1, borderColor: '#262626' },
   // ตรงกลาง (มติลุงเยาะ 2026-12-05 รอบที่สอง) — เดิม duelGroupMe (flex:1) ดันกลุ่มอื่นไปทางซ้ายอัตโนมัติ
   // พอย้าย slot ผู้เล่นออกจากแถวนี้ไปแล้วเลยต้องสั่ง center ตรงๆ แทน
   duelRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', minHeight: 10 },
@@ -758,7 +765,8 @@ const styles = StyleSheet.create({
   winBannerTitle: { color: GOLD, fontSize: 16, fontWeight: '800', letterSpacing: 0.5 },
   winBannerSub: { color: TEXT_DIM, fontSize: 11 },
   winBannerPts: { color: GREEN_HI, fontSize: 13, fontWeight: '800', marginTop: 2 },
-  felt: { flex: 1, marginHorizontal: 10, marginTop: 6, marginBottom: 4, borderRadius: 16, borderWidth: 2, borderColor: FELT_BORDER, backgroundColor: FELT, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', paddingVertical: 8 },
+  // มติลุงเยาะ 2026-12-06: ตัดเส้นกรอบกล่อง Stack ออก (เหลือพื้นหลัง FELT เฉยๆ ไม่มี borderWidth/borderColor)
+  felt: { flex: 1, marginHorizontal: 10, marginTop: 6, marginBottom: 4, borderRadius: 16, backgroundColor: FELT, alignItems: 'center', justifyContent: 'center', overflow: 'hidden', paddingVertical: 8 },
   boardWrap: { width: '100%', flex: 1, alignItems: 'center', justifyContent: 'center' },
   tile: {
     position: 'absolute', backgroundColor: TILE_BASE, borderRadius: 8, alignItems: 'center', justifyContent: 'center',
@@ -773,8 +781,12 @@ const styles = StyleSheet.create({
   lockGlyph: { position: 'absolute', bottom: 3, fontSize: 10 },
   jokerFace: { backgroundColor: '#2A1333', borderRadius: 6, alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: '#7B3FA0' },
   jokerText: { color: '#D9A8FF', fontWeight: '800', letterSpacing: 1 },
-  emptySlot: { borderWidth: 2, borderColor: BORDER, borderStyle: 'dashed', borderRadius: 6 },
-  emptySlotNeed: { borderColor: GREEN_HI },
+  // 3 ช่องแรก (บังคับต้องมีไพ่) เส้นทึบ, 2 ช่องสุดท้าย (ใบเสริม) เส้นประ — กล่องเปล่าล้วนๆ ไม่มีข้อความ
+  // (มติลุงเยาะ 2026-12-06) **บั๊กที่เจอ:** ใช้สี BORDER (#2A4A34) เดิมแล้วมองไม่เห็นกรอบเลยบนมือถือจริง
+  // เพราะใกล้เคียงสีพื้นหลัง PANEL (#1C4830) ของ playerBox มากเกินไป — เปลี่ยนเป็น TEXT_DIM ให้ตัดกับพื้นชัดเจน
+  emptySlot: { borderWidth: 2, borderColor: TEXT_DIM, borderRadius: 6 },
+  emptySlotSolid: { borderStyle: 'solid' },
+  emptySlotDashed: { borderStyle: 'dashed' },
   // แยกเป็น 2 แถว (มติลุงเยาะ 2026-12-05 รอบที่สอง): โจ๊กเกอร์อยู่แถวบน, SCORE/TIME+ไอคอนอยู่แถวล่างแถวเดียวกัน
   fbar: { width: '100%', paddingHorizontal: 4, marginTop: 8, gap: 8 },
   jslots: { flexDirection: 'row', gap: 6, justifyContent: 'center' },
